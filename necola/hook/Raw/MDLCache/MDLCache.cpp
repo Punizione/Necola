@@ -1,16 +1,17 @@
 #include "MDLCache.h"
 
 #include "../../Vars.h"
+#include "../../Feature/ModPolymorphism/ModPolymorphism.h"
 #include <regex>
 #include <cstring>
-
+#include <spdlog/spdlog.h>
 using namespace Hooks;
 
 
 studiohdr_t* __fastcall MDLCache::GetStudioHdr::Detour(void* pThis, void* edx, MDLHandle_t handle)
 {
 	studiohdr_t* studioHdrTmp = Func.Original<FN>()(pThis, edx, handle);
-	if(G::Vars.enableModelPolymorphism) {
+	if(G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled()) {
 		const char* modelname = I::MDLCache->GetModelNameInternalOffset(handle);
 		if(modelname) {
 			if( strlen(modelname) != 0) {
@@ -26,16 +27,17 @@ studiohdr_t* __fastcall MDLCache::GetStudioHdr::Detour(void* pThis, void* edx, M
 		}
 	}
 	
-	
+	//spdlog::warn("MDLCache::GetStudioHdr::Detour: studioHdrTmp:[{}]", studioHdrTmp->szName);
     return studioHdrTmp;
 	
 }
 
 FSAsyncStatus_t __stdcall MDLCache::LoadData::Detour(const char* pszFilename,const char* pszPathID, bool bAsync, void* pControl)
 {
-	if(G::Vars.enableModelPolymorphism) {
+	if(G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled()) {
 		std::string changedFileName = G::Util.convertFilenameWithRegex(pszFilename);
 		if(changedFileName != pszFilename) {
+			//spdlog::warn("MDLCache::LoadData::Detour: pszFilename:[{}] changedFileName:[{}]", pszFilename, changedFileName);
 			return Func.Original<FN>()(changedFileName.c_str(), pszPathID, bAsync, pControl);
 		}
 	}
@@ -47,7 +49,7 @@ FSAsyncStatus_t __stdcall MDLCache::LoadData::Detour(const char* pszFilename,con
 void MDLCache::Init()
 {
 
-	//transition image layout to SHADER_READ_ONLY
+	//GetStudioHdr
 	{
 		using namespace GetStudioHdr;
 		const FN pfGetStudioHdr = reinterpret_cast<FN>(U::Offsets.m_dwGetStudioHdr);
@@ -56,7 +58,7 @@ void MDLCache::Init()
 		}
 	}
 
-	//re-bind sampler state after texture streaming update
+	//LoadData
 	{
 		using namespace LoadData;
 		const FN pfLoadData = reinterpret_cast<FN>(U::Offsets.m_dwLoadData);

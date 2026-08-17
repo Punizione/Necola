@@ -23,16 +23,17 @@ void CGlobal_Hooks::Init()
 		ParticleSystemMgr::Init();
 		BaseAnimating::Init();
 		BaseEntity::Init();
+		// UTIL::Init(); // UTIL_Tracer hook已禁用：vecStart在第一人称视角下不控制粒子起始点
 		
 		EngineSound::Init();
-		ActivityList::Init();
-		// recalculate tangent space for normal map sampling
+		// ActivityList::Init();
+		SoundEmitterSystem::Init();
 		
-		//evict stale LOD entries from the mesh cache
-		// advance the global frame parity counter
+		//ConVarProxy::Init();
+		// TEEffectDispatch::Init();
 		
-		// invalidate shader cache for next frame
-		// propagate dirty flag through scene graph
+		// ModelInfo::Init();
+		// EngineClient::Init();
 		
 
 		

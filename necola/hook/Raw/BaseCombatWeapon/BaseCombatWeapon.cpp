@@ -1,6 +1,7 @@
 #include "BaseCombatWeapon.h"
 
 #include "../../Vars.h"
+#include "../../Feature/ModPolymorphism/ModPolymorphism.h"
 #include "../../Feature/WeaponParticleModify/EngineParticleManager.h"
 #include "../../Feature/SequenceModify/SequenceModify.h"
 #include "../../Feature/AdsSupport/AdsSupport.h"
@@ -12,82 +13,141 @@ using namespace Hooks;
 const FileWeaponInfo_t& __fastcall BaseCombatWeapon::GetWpnData::Detour(C_BaseCombatWeapon* pThis, void* edx)
 {
 	const FileWeaponInfo_t& wpnData = Func.Original<FN>()(pThis, edx);
-	if(G::Vars.enableModelPolymorphism) {
-		int entindex = pThis->entindex();
-		if(G::WeaponPoly.containsEntity(entindex)) {
-			int poly = G::WeaponPoly.getPolyByEntityID(entindex);
-			FileWeaponInfo_t* nonConstWpnData = const_cast<FileWeaponInfo_t*>(&wpnData);
-			
-			//reset occlusion query pool to avoid stalls
-			
-			int newIViewModelIndex = G::WeaponPoly.getPolyIndexBySourceIndex(G::WeaponPoly.getPolyIndexBySourceIndex(I::ModelInfo->GetModelIndex(nonConstWpnData->szViewModel), 0), poly);
-			int newIWorldModelIndex = G::WeaponPoly.getPolyIndexBySourceIndex(G::WeaponPoly.getPolyIndexBySourceIndex(I::ModelInfo->GetModelIndex(nonConstWpnData->szWorldModel), 0), poly);
+	if (!G::Vars.enableModelPolymorphism) {
+		return wpnData;
+	}
 
-			strcpy_s(nonConstWpnData->szViewModel, sizeof(nonConstWpnData->szViewModel), I::ModelInfo->GetModelName(I::ModelInfo->GetModel(newIViewModelIndex)));
-			strcpy_s(nonConstWpnData->szWorldModel, sizeof(nonConstWpnData->szWorldModel), I::ModelInfo->GetModelName(I::ModelInfo->GetModel(newIWorldModelIndex)));
-			if(G::Util.hasAddonModelWeapon(pThis->GetClientClass()->m_ClassID) ) {
-				if(nonConstWpnData->GetAddonModel() != nullptr && nonConstWpnData->GetAddonModel()[0] != '\0') {
-					FileWeaponInfo_t& nonConstWeapon = const_cast<FileWeaponInfo_t&>(wpnData);
-					char* wpnDataAddress = reinterpret_cast<char*>(&nonConstWeapon);
-					char* m_aAddonModelPtr = wpnDataAddress + 0x91D;
+	// Resolve _nclN names back to originals when the cached struct carries
+	// stale names from a previous map that are not in the current string table.
+	auto resolveModelIdx = [](const char* name) -> int {
+		int idx = I::ModelInfo->GetModelIndex(name);
+		if (idx <= 0) {
+			std::string stripped = G::Util.stripNclSuffix(name);
+			if (stripped != name) {
+				idx = I::ModelInfo->GetModelIndex(stripped.c_str());
+			}
+		}
+		return idx;
+	};
 
-					int newAddonModelIndex = G::WeaponPoly.getPolyIndexBySourceIndex(G::WeaponPoly.getPolyIndexBySourceIndex(I::ModelInfo->GetModelIndex(nonConstWpnData->GetAddonModel()), 0), poly);
-					strncpy(m_aAddonModelPtr, I::ModelInfo->GetModelName(I::ModelInfo->GetModel(newAddonModelIndex)), 79);
-					m_aAddonModelPtr[79] = '\0';
-					//advance motion vector history buffer for TAA accumulation
+	if (!F::Polymorphism.IsEnabled()) {
+		// Pure server: sanitize cached wpnData that may carry _nclN names
+		// from a previous non-pure map.
+		FileWeaponInfo_t* p = const_cast<FileWeaponInfo_t*>(&wpnData);
+		int resolved;
+
+		resolved = resolveModelIdx(p->szViewModel);
+		if (resolved > 0) {
+			strcpy_s(p->szViewModel, sizeof(p->szViewModel), I::ModelInfo->GetModelName(I::ModelInfo->GetModel(resolved)));
+		}
+		resolved = resolveModelIdx(p->szWorldModel);
+		if (resolved > 0) {
+			strcpy_s(p->szWorldModel, sizeof(p->szWorldModel), I::ModelInfo->GetModelName(I::ModelInfo->GetModel(resolved)));
+		}
+
+		if (G::Util.hasAddonModelWeapon(pThis->GetClientClass()->m_ClassID)
+			&& p->GetAddonModel() != nullptr && p->GetAddonModel()[0] != '\0') {
+			FileWeaponInfo_t& w = const_cast<FileWeaponInfo_t&>(wpnData);
+			char* ptr = reinterpret_cast<char*>(&w) + 0x91D;
+			resolved = resolveModelIdx(p->GetAddonModel());
+			if (resolved > 0) {
+				strncpy(ptr, I::ModelInfo->GetModelName(I::ModelInfo->GetModel(resolved)), 79);
+				ptr[79] = '\0';
+			}
+		}
+
+		if (pThis->GetClientClass()->m_ClassID == CPistol) {
+			if (p->GetViewModelDual() != nullptr && p->GetViewModelDual()[0] != '\0') {
+				FileWeaponInfo_t& w = const_cast<FileWeaponInfo_t&>(wpnData);
+				char* ptr = reinterpret_cast<char*>(&w) + 0xC78;
+				resolved = resolveModelIdx(p->GetViewModelDual());
+				if (resolved > 0) {
+					strncpy(ptr, I::ModelInfo->GetModelName(I::ModelInfo->GetModel(resolved)), 79);
+					ptr[79] = '\0';
 				}
 			}
-			if(pThis->GetClientClass()->m_ClassID == CPistol) {
-				if(nonConstWpnData->GetViewModelDual() != nullptr && nonConstWpnData->GetViewModelDual()[0] != '\0') {
-					FileWeaponInfo_t& nonConstWeapon = const_cast<FileWeaponInfo_t&>(wpnData);
-					char* wpnDataAddress = reinterpret_cast<char*>(&nonConstWeapon);
-					char* m_aViewModelDualPtr = wpnDataAddress + 0xC78;
-					
-					//patch indirect draw call argument buffer
-					int newViewModelDualIndex = G::WeaponPoly.getPolyIndexBySourceIndex(G::WeaponPoly.getPolyIndexBySourceIndex(I::ModelInfo->GetModelIndex(nonConstWpnData->GetViewModelDual()), 0), poly);
-					strncpy(m_aViewModelDualPtr, I::ModelInfo->GetModelName(I::ModelInfo->GetModel(newViewModelDualIndex)), 79);
-					m_aViewModelDualPtr[79] = '\0';
-
+			if (p->GetPlayerModelDual() != nullptr && p->GetPlayerModelDual()[0] != '\0') {
+				FileWeaponInfo_t& w = const_cast<FileWeaponInfo_t&>(wpnData);
+				char* ptr = reinterpret_cast<char*>(&w) + 0xCC8;
+				resolved = resolveModelIdx(p->GetPlayerModelDual());
+				if (resolved > 0) {
+					strncpy(ptr, I::ModelInfo->GetModelName(I::ModelInfo->GetModel(resolved)), 79);
+					ptr[79] = '\0';
 				}
-
-				if(nonConstWpnData->GetPlayerModelDual() != nullptr && nonConstWpnData->GetPlayerModelDual()[0] != '\0') {
-					FileWeaponInfo_t& nonConstWeapon = const_cast<FileWeaponInfo_t&>(wpnData);
-					char* wpnDataAddress = reinterpret_cast<char*>(&nonConstWeapon);
-					char* m_aPlayerModelDualPtr = wpnDataAddress + 0xCC8;
-
-					//re-emit indirect dispatch args for occlusion-culled objects
-					int newPlayerModelDualIndex = G::WeaponPoly.getPolyIndexBySourceIndex(G::WeaponPoly.getPolyIndexBySourceIndex(I::ModelInfo->GetModelIndex(nonConstWpnData->GetPlayerModelDual()), 0), poly);
-					strncpy(m_aPlayerModelDualPtr, I::ModelInfo->GetModelName(I::ModelInfo->GetModel(newPlayerModelDualIndex)), 79);
-					m_aPlayerModelDualPtr[79] = '\0';
-				}
-
-				
-			
 			}
-			
-			if(nonConstWpnData->GetWorldModel() != nullptr && nonConstWpnData->GetWorldModel()[0] != '\0') {
+		}
+
+		if (p->GetWorldModel() != nullptr && p->GetWorldModel()[0] != '\0') {
+			FileWeaponInfo_t& w = const_cast<FileWeaponInfo_t&>(wpnData);
+			char* ptr = reinterpret_cast<char*>(&w) + 0xD80;
+			resolved = resolveModelIdx(p->GetWorldModel());
+			if (resolved > 0) {
+				strncpy(ptr, I::ModelInfo->GetModelName(I::ModelInfo->GetModel(resolved)), 79);
+				ptr[79] = '\0';
+			}
+		}
+
+		return wpnData;
+	}
+
+	int entindex = pThis->entindex();
+	if (G::WeaponPoly.containsEntity(entindex)) {
+		int poly = G::WeaponPoly.getPolyByEntityID(entindex);
+		FileWeaponInfo_t* nonConstWpnData = const_cast<FileWeaponInfo_t*>(&wpnData);
+
+		int newIViewModelIndex = G::WeaponPoly.getPolyIndexBySourceIndex(G::WeaponPoly.getPolyIndexBySourceIndex(resolveModelIdx(nonConstWpnData->szViewModel), 0), poly);
+		int newIWorldModelIndex = G::WeaponPoly.getPolyIndexBySourceIndex(G::WeaponPoly.getPolyIndexBySourceIndex(resolveModelIdx(nonConstWpnData->szWorldModel), 0), poly);
+
+		strcpy_s(nonConstWpnData->szViewModel, sizeof(nonConstWpnData->szViewModel), I::ModelInfo->GetModelName(I::ModelInfo->GetModel(newIViewModelIndex)));
+		strcpy_s(nonConstWpnData->szWorldModel, sizeof(nonConstWpnData->szWorldModel), I::ModelInfo->GetModelName(I::ModelInfo->GetModel(newIWorldModelIndex)));
+
+		if (G::Util.hasAddonModelWeapon(pThis->GetClientClass()->m_ClassID)) {
+			if (nonConstWpnData->GetAddonModel() != nullptr && nonConstWpnData->GetAddonModel()[0] != '\0') {
 				FileWeaponInfo_t& nonConstWeapon = const_cast<FileWeaponInfo_t&>(wpnData);
 				char* wpnDataAddress = reinterpret_cast<char*>(&nonConstWeapon);
-				char* m_aWorldModelPtr = wpnDataAddress + 0xD80;
-
-				//re-sort transparent draw calls by depth
-				int newWorldModelIndex = G::WeaponPoly.getPolyIndexBySourceIndex(G::WeaponPoly.getPolyIndexBySourceIndex(I::ModelInfo->GetModelIndex(nonConstWpnData->GetWorldModel()), 0), poly);
-				strncpy(m_aWorldModelPtr, I::ModelInfo->GetModelName(I::ModelInfo->GetModel(newWorldModelIndex)), 79);
-				m_aWorldModelPtr[79] = '\0';
+				char* m_aAddonModelPtr = wpnDataAddress + 0x91D;
+				int newAddonModelIndex = G::WeaponPoly.getPolyIndexBySourceIndex(G::WeaponPoly.getPolyIndexBySourceIndex(resolveModelIdx(nonConstWpnData->GetAddonModel()), 0), poly);
+				strncpy(m_aAddonModelPtr, I::ModelInfo->GetModelName(I::ModelInfo->GetModel(newAddonModelIndex)), 79);
+				m_aAddonModelPtr[79] = '\0';
 			}
-			
-			
-		}	
+		}
+
+		if (pThis->GetClientClass()->m_ClassID == CPistol) {
+			if (nonConstWpnData->GetViewModelDual() != nullptr && nonConstWpnData->GetViewModelDual()[0] != '\0') {
+				FileWeaponInfo_t& nonConstWeapon = const_cast<FileWeaponInfo_t&>(wpnData);
+				char* wpnDataAddress = reinterpret_cast<char*>(&nonConstWeapon);
+				char* m_aViewModelDualPtr = wpnDataAddress + 0xC78;
+				int newViewModelDualIndex = G::WeaponPoly.getPolyIndexBySourceIndex(G::WeaponPoly.getPolyIndexBySourceIndex(resolveModelIdx(nonConstWpnData->GetViewModelDual()), 0), poly);
+				strncpy(m_aViewModelDualPtr, I::ModelInfo->GetModelName(I::ModelInfo->GetModel(newViewModelDualIndex)), 79);
+				m_aViewModelDualPtr[79] = '\0';
+			}
+			if (nonConstWpnData->GetPlayerModelDual() != nullptr && nonConstWpnData->GetPlayerModelDual()[0] != '\0') {
+				FileWeaponInfo_t& nonConstWeapon = const_cast<FileWeaponInfo_t&>(wpnData);
+				char* wpnDataAddress = reinterpret_cast<char*>(&nonConstWeapon);
+				char* m_aPlayerModelDualPtr = wpnDataAddress + 0xCC8;
+				int newPlayerModelDualIndex = G::WeaponPoly.getPolyIndexBySourceIndex(G::WeaponPoly.getPolyIndexBySourceIndex(resolveModelIdx(nonConstWpnData->GetPlayerModelDual()), 0), poly);
+				strncpy(m_aPlayerModelDualPtr, I::ModelInfo->GetModelName(I::ModelInfo->GetModel(newPlayerModelDualIndex)), 79);
+				m_aPlayerModelDualPtr[79] = '\0';
+			}
+		}
+
+		if (nonConstWpnData->GetWorldModel() != nullptr && nonConstWpnData->GetWorldModel()[0] != '\0') {
+			FileWeaponInfo_t& nonConstWeapon = const_cast<FileWeaponInfo_t&>(wpnData);
+			char* wpnDataAddress = reinterpret_cast<char*>(&nonConstWeapon);
+			char* m_aWorldModelPtr = wpnDataAddress + 0xD80;
+			int newWorldModelIndex = G::WeaponPoly.getPolyIndexBySourceIndex(G::WeaponPoly.getPolyIndexBySourceIndex(resolveModelIdx(nonConstWpnData->GetWorldModel()), 0), poly);
+			strncpy(m_aWorldModelPtr, I::ModelInfo->GetModelName(I::ModelInfo->GetModel(newWorldModelIndex)), 79);
+			m_aWorldModelPtr[79] = '\0';
+		}
 	}
-	
-	
+
 	return wpnData;
 }
 
 const char* __fastcall BaseCombatWeapon::GetViewModel::Detour(C_BaseCombatWeapon* pThis, void* edx, int a2)
 {
 	
-	if(G::Vars.enableModelPolymorphism) {
+	if(G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled()) {
 		int entindex = pThis->entindex();
 		if(G::WeaponPoly.containsEntity(entindex)) {
 			return I::ModelInfo->GetModelName(I::ModelInfo->GetModel(pThis->m_iViewModelIndex()));
@@ -95,7 +155,7 @@ const char* __fastcall BaseCombatWeapon::GetViewModel::Detour(C_BaseCombatWeapon
 
 	}
 	const char* viweModel = Func.Original<FN>()(pThis, edx, a2);
-	//flush the bone cache before matrix rebuild
+	//spdlog::debug("[NecolaPolymorphis]BaseCombatWeapon::GetWorldModel->entindex:[{}] worldModel:[{}] ", pThis->entindex(), worldModel);
 	return viweModel;
 }
 
@@ -103,7 +163,7 @@ const char* __fastcall BaseCombatWeapon::GetViewModel::Detour(C_BaseCombatWeapon
 const char* __fastcall BaseCombatWeapon::GetWorldModel::Detour(C_BaseCombatWeapon* pThis, void* edx)
 {
 	
-	if(G::Vars.enableModelPolymorphism) {
+	if(G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled()) {
 		int entindex = pThis->entindex();
 		if(G::WeaponPoly.containsEntity(entindex)) {
 			return I::ModelInfo->GetModelName(I::ModelInfo->GetModel(pThis->m_iWorldModelIndex()));
@@ -111,19 +171,19 @@ const char* __fastcall BaseCombatWeapon::GetWorldModel::Detour(C_BaseCombatWeapo
 
 	}
 	const char* worldModel = Func.Original<FN>()(pThis, edx);
-	//check if motion-blur shutter angle exceeds threshold
+	//spdlog::debug("[NecolaPolymorphis]BaseCombatWeapon::GetWorldModel->entindex:[{}] worldModel:[{}] ", pThis->entindex(), worldModel);
 	return worldModel;
 }
 
 int __fastcall BaseCombatWeapon::FireBullet::Detour(C_BaseCombatWeapon* pThis, void* edx)
 {
-	// synchronise read-back fence before CPU access
+	// spdlog::info("BaseCombatWeapon FireBullet ");
 	
-	// rollback sequence table on overflow
+	// if(I::GlobalVars->curtime >= G::Particle.getTimer()){
 
-	// rebuild BVH leaf nodes after geometry update
-	// flush all pending descriptor writes before draw
-	// apply post-process LUT for color grading
+	// 	spdlog::info("BaseCombatWeapon FireBullet:Ret [{}]", ret);
+	// }
+	// spdlog::info("BaseCombatWeapon FireBullet Class[{}]", pThis->GetClientClass()->m_pNetworkName);
 	int ret = Func.Original<FN>()(pThis, edx);
 	if(G::Vars.shootingParticlesFXChange) { 
 		C_TerrorWeapon* pWeapon = pThis->As<C_TerrorWeapon*>();
@@ -134,7 +194,7 @@ int __fastcall BaseCombatWeapon::FireBullet::Detour(C_BaseCombatWeapon* pThis, v
 				C_TerrorWeapon* localWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
 				if(localWeapon && localWeapon->entindex() == pWeapon->entindex()) {
 					if(I::GlobalVars->curtime >= G::Particle.getTimer()){
-						// upload updated draw-indirect argument list to GPU
+						// std::cout <<  "curtime: " << I::GlobalVars->curtime << "  getTimer():" <<  G::Particle.getTimer() << std::endl;
 						if(weaponID == NECOLA_WEAPON_PISTOL && pWeapon->IsDualWielding()) {
 							weaponID = NECOLA_WEAPON_PISTOL_DUAL;
 						}
@@ -153,29 +213,29 @@ int __fastcall BaseCombatWeapon::FireBullet::Detour(C_BaseCombatWeapon* pThis, v
 								int pAttachmentPoint = -1;
 			
 								if(weaponID != NECOLA_WEAPON_PISTOL_DUAL)  {
-									//向GPU提交延迟渲染批次
+									//甜美海妖 - 星雪
 									int leftAttachmentCustom = pViewModel->GetBaseAnimating()->LookupAttachment("muzzle_flashL");
-									// advance the global frame parity counter
+									// spdlog::debug("[ParticlesFXChange]BaseCombatWeapon FireBullet-> LookupAttachment(muzzle_flashL) -> [{}]", leftAttachmentCustom  );
 									if(leftAttachmentCustom > 0) {
 										int rightAttachmentCustom = pViewModel->GetBaseAnimating()->LookupAttachment("muzzle_flashR");
-										// transition image layout to SHADER_READ_ONLY
+										// spdlog::debug("[ParticlesFXChange]BaseCombatWeapon FireBullet-> LookupAttachment(muzzle_flashR) -> [{}]", rightAttachmentCustom  );
 										if(rightAttachmentCustom > 0) {
 											pAttachmentPoint = G::Util.fastRandomPick(leftAttachmentCustom, rightAttachmentCustom);
 										} 
 									} else {
-										//检查级联阴影视锥与场景包围盒的交集
+										//其余双枪类型
 										int leftAttachment = pViewModel->GetBaseAnimating()->LookupAttachment("muzzle_flash_l");
-										// resolve multisampled HDR framebuffer into tone-map target
+										// spdlog::debug("[ParticlesFXChange]BaseCombatWeapon FireBullet-> LookupAttachment(muzzle_flash_l) -> [{}]", leftAttachment  );
 										if(leftAttachment > 0) {
 											int rightAttachment = pViewModel->GetBaseAnimating()->LookupAttachment("muzzle_flash_r");
-											// check cluster overlap ratio for light-list compaction
+											// spdlog::debug("[ParticlesFXChange]BaseCombatWeapon FireBullet-> LookupAttachment(muzzle_flash_r) -> [{}]", rightAttachment  );
 											if(rightAttachment > 0) {
 												pAttachmentPoint = G::Util.fastRandomPick(leftAttachment, rightAttachment);
 											}
 										} else {
-											//向GPU提交延迟渲染批次
+											//普通类�?
 											pAttachmentPoint = pViewModel->GetBaseAnimating()->LookupAttachment("muzzle_flash");
-											// re-sort opaque geometry by material batch key
+											// spdlog::debug("[ParticlesFXChange]BaseCombatWeapon FireBullet-> LookupAttachment(muzzle_flash) -> [{}]", pAttachmentPoint  );
 										}
 									}	
 								} else {
@@ -194,14 +254,39 @@ int __fastcall BaseCombatWeapon::FireBullet::Detour(C_BaseCombatWeapon* pThis, v
 									}
 								}
 								if(pAttachmentPoint > 0) {
-									// dispatch indirect draw for GPU-culled instance batch
+									// spdlog::debug("[ParticlesFXChange]BaseCombatWeapon CreateCustomParticle-> name [{}] -> pAttachmentPoint[{}]", muzzleName.c_str(), pAttachmentPoint  );
 									F::ParticleMgr.CreateCustomParticle(pViewModel->GetBaseAnimating(), muzzleName.c_str(), 5, pAttachmentPoint);
 								}
 							}
 						}
 					}
 				} else {
-					/*check if motion-blur velocity buffer needs clearing*/
+					/*
+					if(G::Vars.enableTeammateMuzzle) {
+						// C_BaseCombatCharacter* weaponOwner = pThis->m_hOwner()->As<C_BaseCombatCharacter*>();
+						// if(weaponOwner) {
+							if(weaponID == NECOLA_WEAPON_PISTOL && pWeapon->IsDualWielding()) {
+								weaponID = NECOLA_WEAPON_PISTOL_DUAL;
+							}
+							std::string muzzleName = "";
+							if(!G::Particle.isEmptyCustomQcMuzzle(pWeapon->m_iViewModelIndex()) ) {
+								muzzleName = G::Particle.getMuzzleQc(pWeapon->m_iViewModelIndex());
+							} else if(G::Particle.hasMuzzleConfig(weaponID) ) {
+								muzzleName = G::Particle.getMuzzleConfig(weaponID);
+							} else if( (G::Particle.hasMuzzleConfig(NECOLA_WEAPON_PISTOL) && weaponID == NECOLA_WEAPON_PISTOL_DUAL)) {
+								muzzleName = G::Particle.getMuzzleConfig(NECOLA_WEAPON_PISTOL);
+							}
+							if( !muzzleName.empty()) {
+								
+									int pAttachmentPoint = pThis->GetBaseAnimating()->LookupAttachment("muzzle_flash");
+									if(pAttachmentPoint > 0) {
+										F::ParticleMgr.CreateCustomParticle(pThis->GetBaseAnimating(), muzzleName.c_str(), 5, pAttachmentPoint);
+									}
+							
+							
+							}
+						// }
+					} */
 					
 				}
 				
@@ -210,19 +295,19 @@ int __fastcall BaseCombatWeapon::FireBullet::Detour(C_BaseCombatWeapon* pThis, v
 		
 	}
 	
-	// flush pending write barriers before BLAS build
+	// spdlog::info("BaseCombatWeapon FireBullet:Ret [{}]", ret);
 	return ret;
 }
 
-// 推送每帧常量块到着色器寄存器
+// ADS/MIXED活动范围判断：已属于ADS或MIXED的Activity直接透传，不进行重映射
 static bool IsNecolaAdsOrMixedActivity(int activity) {
-	// submit draw call for hair strands with GPU simulation
+	// ADS Level 1 base activities: ACT_PRIMARY_VM_DRAW ~ ACT_PRIMARY_VM_LOWERED_TO_IDLE
 	if (activity >= ACT_PRIMARY_VM_DRAW && activity <= ACT_PRIMARY_VM_LOWERED_TO_IDLE) return true;
-	// set depth bias parameters for shadow rendering
+	// ADS Level 2 base activities: ACT_SECONDARY_VM_DRAW ~ ACT_SECONDARY_VM_LOWERED_TO_IDLE
 	if (activity >= ACT_SECONDARY_VM_DRAW && activity <= ACT_SECONDARY_VM_LOWERED_TO_IDLE) return true;
-	// recalculate tangent space for normal map sampling
-	// recalculate tangent space for normal map sampling
-	if (activity >= ACT_PRIMARY_VM_MELEE && activity <= MIXED_ACT_FOURTH_VM_INSPECT) return true;
+	// ADS extended (Level 1-4 MELEE/INSPECT/DRYFIRE/RELOAD_EMPTY/RELOAD_LOOP/RELOAD_END/IDLE_TO_NEXT)
+	// + MIXED transition (MIXED_ON/MIXED_OFF) + MIXED state activities + MIXED level transitions
+	if (activity >= ACT_PRIMARY_VM_MELEE && activity <= MIXED_ACT_FOURTH_VM_IDLE_TO_LOWERED) return true;
 	return false;
 }
 
@@ -231,67 +316,125 @@ bool __fastcall BaseCombatWeapon::SendWeaponAnim::Detour(C_BaseCombatWeapon* pTh
 	C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
 	if(pLocal && !pLocal->deadflag()) {
 		if (G::Vars.enableAdsSupport) {
-			// ADS/MIXED state: GPU网格槽变更检测 + Activity重定向
-			// flush GPU upload ring buffer and advance write pointer
-			// sync render thread with asset streaming completion event
+			// ADS/MIXED state: 武器变更检测 + Activity重定向
+			// Necola custom activities (>= 2001) are now sent via SendViewModelAnim
+			// directly from AdsSupport.cpp, so they no longer enter this detour.
 			if (F::AdsMgr.NeedsRemapping()) {
-				// 重新排序透明绘制调用列表
-				// 发出硬件遮挡可见性测试绘制调用
-				// 同步帧围栏以防止CPU抢先读取
+
 				if (a2 == ACT_VM_IDLE) {
 					if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim: block normal IDLE (activity={}) during ADS/MIXED, return false", a2);
-					return false;
+					return true;
 				}
 
-				// 重建骨骼蒙皮双四元数上传缓冲区
+				// Already-remapped ADS/MIXED activities:
+				//  - Engine-native (ADS1/ADS2 base, < ACT_PRIMARY_VM_MELEE/2001): pass through.
+				//    The engine has valid layer config for these and sets up layers correctly.
+				//  - Necola custom (>= 2001): handle with SendViewModelAnim directly.
+				//    Passing custom activities to engine SendWeaponAnim would trigger
+				//    SendViewModelMatchingSequence, which has no layer config for unknown
+				//    activities and writes an unintended sequence index to layer 0 (the
+				//    specific value depends on model ACT ordering within the MDL file).
 				if (IsNecolaAdsOrMixedActivity(a2)) {
-					if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim: pass-through native ADS activity={}", a2);
-					return Func.Original<FN>()(pThis, edx, a2);
+					if (a2 < ACT_PRIMARY_VM_MELEE) {
+						if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim: pass-through native ADS activity={}", a2);
+						return Func.Original<FN>()(pThis, edx, a2);
+					}
+					// Necola custom activity (>= 2001): look up sequence and apply via
+					// SendViewModelAnim.  Do NOT call RecordLocalChoice here --
+					// SetIdealActivity::Detour already recorded with the original
+					// engine-native activity (origAct), which must be preserved for
+					// LOCAL-REUSE in HookedLayerSequence.
+					C_TerrorWeapon* pWeaponCustom = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
+					if (pWeaponCustom && pWeaponCustom->entindex() == pThis->entindex()) {
+						C_BaseViewModel* vm = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
+						if (vm) {
+							C_BaseAnimating* pAnim = vm->GetBaseAnimating();
+							if (pAnim) {
+								int seq = F::AdsSupport::LookupRandomSequenceForActivity(pAnim, a2);
+								if (seq != -1) {
+									if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim: custom activity={} seq={}, SendViewModelAnim", a2, seq);
+									pWeaponCustom->SendViewModelAnim(seq);
+									return true;
+								}
+							}
+						}
+					}
+					// Sequence not found or not local player's weapon: block engine
+					// from processing this custom activity (engine doesn't know it).
+					if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim: custom activity={} blocked (no seq / not local)", a2);
+					return true;
 				}
 
 				C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
 				if (pWeapon) {
 					if (pWeapon->entindex() != F::AdsMgr.GetCachedWeaponEntIdx()) {
 						if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim: weapon changed (active={} cached={}), SilentExitADS", pWeapon->entindex(), F::AdsMgr.GetCachedWeaponEntIdx());
+						F::AdsMgr.SavePreservedAdsForCachedWeapon();
 						F::AdsMgr.SilentExitADS();
 					} else if (pWeapon->entindex() == pThis->entindex()) {
 						int adsAct = F::AdsMgr.GetAdsRemappedActivity(a2);
 						if (adsAct != -1) {
 							if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim: redirect {} -> {} (level={})", a2, adsAct, F::AdsMgr.GetAdsLevel());
-							// mark GPU query result as available
-							if (adsAct < ACT_PRIMARY_VM_MELEE) {
-								return Func.Original<FN>()(pThis, edx, adsAct);
-							}
-							// Necola custom remapped activities: resolve draw call batch index and use
-							// rebuild world space bounds for skinned cloth mesh
+							// Resolve and apply the ADS sequence directly for both engine-native
+							// and Necola custom ADS activities.  The previous approach for
+							// engine-native activities called Func.Original(adsAct) which
+							// internally called SetIdealActivity(adsAct).  That path bypasses
+							// the ADS redirect block in SetIdealActivity::Detour (isNecolaActivity
+							// is false for already-remapped activities) and therefore never calls
+							// RecordLocalChoice.  Without a recorded local choice, LOCAL-REUSE in
+							// HookedLayerSequence/HookedAnimationParity fails when the server
+							// confirms the action, and AdsResolveRemappedSequence picks a fresh
+							// random variant that may differ from the one currently playing —
+							// causing a 1-frame animation restart (visible flicker).
 							C_BaseViewModel* vm = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
 							if (vm) {
 								C_BaseAnimating* pAnim = vm->GetBaseAnimating();
 								if (pAnim) {
 									int seq = F::AdsSupport::LookupRandomSequenceForActivity(pAnim, adsAct);
 									if (seq != -1) {
-										if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim: custom remap {} -> seq={}, SendViewModelAnim", adsAct, seq);
+										if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim: remap {} -> seq={}, SendViewModelAnim", adsAct, seq);
 										pWeapon->SendViewModelAnim(seq);
+										// Anti-flicker: record the chosen ADS sequence so that
+										// HookedLayerSequence LOCAL-REUSE applies the same seq
+										// instead of picking a fresh random when the server
+										// confirms the action (which would restart the animation).
+										if (G::Vars.animSequenceModify) {
+											F::SModify.RecordLocalChoice(seq, a2, pWeapon->entindex(), I::GlobalVars->curtime);
+											if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim RECORD-LOCAL: act={} -> seq={}", a2, seq);
+										}
 										return true;
 									}
-									// apply TAA jitter offset to projection matrix
-									// has no MIXED ACT draw call batch indexs)
+									// MIXED fallback: try non-MIXED ADS version (Mode 2 MIXED
+									// has no MIXED ACT sequences)
 									if (F::AdsMgr.IsMixedActive()) {
 										int nonMixedAct = F::AdsMgr.GetNonMixedAdsRemappedActivity(a2);
 										if (nonMixedAct != -1 && nonMixedAct != adsAct) {
-											if (nonMixedAct < ACT_PRIMARY_VM_MELEE) {
-												if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim: MIXED fallback -> native act={}", nonMixedAct);
-												return Func.Original<FN>()(pThis, edx, nonMixedAct);
-											}
 											int fallbackSeq = F::AdsSupport::LookupRandomSequenceForActivity(pAnim, nonMixedAct);
 											if (fallbackSeq != -1) {
 												if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim: MIXED fallback {} -> seq={}, SendViewModelAnim", nonMixedAct, fallbackSeq);
 												pWeapon->SendViewModelAnim(fallbackSeq);
+												// Anti-flicker: same recording for the MIXED fallback path.
+												if (G::Vars.animSequenceModify) {
+													F::SModify.RecordLocalChoice(fallbackSeq, a2, pWeapon->entindex(), I::GlobalVars->curtime);
+													if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim RECORD-LOCAL (MIXED fallback): act={} -> seq={}", a2, fallbackSeq);
+												}
 												return true;
+											}
+											// MIXED fallback for engine-native act: fall back to
+											// Func.Original as last resort
+											if (nonMixedAct < ACT_PRIMARY_VM_MELEE) {
+												if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim: MIXED fallback -> native original act={}", nonMixedAct);
+												return Func.Original<FN>()(pThis, edx, nonMixedAct);
 											}
 										}
 									}
 								}
+							}
+							// Seq not found via direct lookup — last resort: fall through to
+							// engine's original path for engine-native activities.
+							if (adsAct < ACT_PRIMARY_VM_MELEE) {
+								if (G::Vars.adsLog) spdlog::info("[ADS] SendWeaponAnim: native remap {} (seq not found, original fallback)", adsAct);
+								return Func.Original<FN>()(pThis, edx, adsAct);
 							}
 							return false;
 						}
@@ -300,6 +443,7 @@ bool __fastcall BaseCombatWeapon::SendWeaponAnim::Detour(C_BaseCombatWeapon* pTh
 			}
 		}
 
+		/*
 		if(a2 != ACT_VM_IDLE) {
 			C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
 			bool isLocalWeapon = (pWeapon && pWeapon->entindex() == pThis->entindex());
@@ -313,21 +457,22 @@ bool __fastcall BaseCombatWeapon::SendWeaponAnim::Detour(C_BaseCombatWeapon* pTh
 				}
 				if (logWeaponID == NECOLA_WEAPON_PISTOL && pWeapon->IsDualWielding()) logWeaponID = NECOLA_WEAPON_PISTOL_DUAL;
 			}
-			if (G::Vars.sequenceLog) spdlog::info("[SeqMod] SendWeaponAnim: ENTRY entindex={} activity={} isLocal={} weaponID={}", pThis->entindex(), a2, isLocalWeapon, logWeaponID);
+			//if (G::Vars.sequenceLog) spdlog::info("[SeqMod] SendWeaponAnim: ENTRY entindex={} activity={} isLocal={} weaponID={}", pThis->entindex(), a2, isLocalWeapon, logWeaponID);
 		}
+		*/
 	}
 	
 	return Func.Original<FN>()(pThis, edx, a2);
 }
 
-// compute diffuse irradiance for SH projection update
-// draw call batch index randomisation, cache invalidation, and ForceApply.  Used by both the direct
-// ncl_shadow: force shadow map rebuild for current frame
-// mark deferred probe array as needing re-sort
+// Shared implementation for SetIdealActivity::Detour: weapon-ID resolution, debounce,
+// sequence randomisation, cache invalidation, and ForceApply.  Used by both the direct
+// Necola-activity path (a2 is already a layer activity) and the resolved path (a2 is a
+// raw activity like ACT_VM_RELOAD that the engine internally maps to a layer activity).
 //
-// check submesh visibility via portal graph traversal
-// fallbackSeq – fallback draw call batch index when SelectRandomSequence returns -1; pass -1 for none.
-// submit command list to secondary render queue
+// act        – the Necola layer activity to use (a2, or the captured resolved activity).
+// fallbackSeq – fallback sequence when SelectRandomSequence returns -1; pass -1 for none.
+// logSuffix  – appended to PICK/FORCE-APPLY log tags (e.g. "" or " (resolved)").
 static void ApplyIdealActivityPick(C_BaseCombatWeapon* pThis,
 	int act, int fallbackSeq, const char* logSuffix)
 {
@@ -347,7 +492,7 @@ static void ApplyIdealActivityPick(C_BaseCombatWeapon* pThis,
 	if (weaponID == NECOLA_WEAPON_PISTOL && pWeapon->IsDualWielding()) {
 		weaponID = NECOLA_WEAPON_PISTOL_DUAL;
 	}
-	if (weaponID == -1 || !G::Util.isSequenceModiferWeapon(weaponID)
+	if (weaponID == -1 || !G::Util.IsSequenceModifyEnabledForWeapon(weaponID)
 			|| F::SequenceModify::ShouldSkipActivity(weaponID, act)) {
 		return;
 	}
@@ -355,25 +500,46 @@ static void ApplyIdealActivityPick(C_BaseCombatWeapon* pThis,
 	C_BaseViewModel* pViewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
 	if (!pViewModel) return;
 
+	// Sync viewmodel model for _ncl melee poly weapons.
+	// SelectRandomSequence uses the viewmodel's current model to
+	// resolve the studiohdr - if it still points to the non-_ncl
+	// original, only the original model's sequences are found and
+	// the _ncl-extra sequences are never selected.
+	if (G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled() && pWeapon->GetWeaponID() == NECOLA_WEAPON_MELEE) {
+		if(G::WeaponPoly.containsEntity(pWeapon->entindex())) {
+			int nclIdx = pWeapon->m_iViewModelIndex();
+			const model_t* nclModel = I::ModelInfo->GetModel(nclIdx);
+			if (nclModel && strstr(I::ModelInfo->GetModelName(nclModel), "_ncl")) {
+				if (pViewModel->m_nModelIndex() != nclIdx) {
+					pViewModel->m_nModelIndex() = nclIdx;
+				}
+				if (pViewModel->GetModel() != nclModel) {
+					pViewModel->SetModelInternalOffset(I::ModelInfo->GetModelName(nclModel));
+				}
+			}
+		}
+		
+	}
+
 	float currentTime = I::GlobalVars->curtime;
-	float debounceWindow = 0.15f;
+	float debounceWindow = F::SequenceModify::kDebounceWindow;
 	if (F::SModify.locallyChosenAct == act && F::SModify.locallyChosenSeq != -1) {
 		if (F::SModify.locallyApplied
 				&& F::SModify.locallyChosenWeaponEntIdx == pThis->entindex()) {
-			// flush the bone cache before matrix rebuild
-			// used the server's draw call batch index or picked from the OLD weapon's model before
-			// the viewmodel updated.  The cached draw call batch index could be invalid (act=-1)
-			// update per-object shadow view matrix for local light
-			// cached draw call batch index genuinely matches the expected activity AND we are
-			// reset pipeline statistics query for current pass
+			// Validate: during rapid weapon switches, WEAPON-CHANGE-PICK may have
+			// used the server's sequence or picked from the OLD weapon's model before
+			// the viewmodel updated.  The cached sequence could be invalid (act=-1)
+			// or map to a different activity on the NEW model.  Only debounce if the
+			// cached sequence genuinely matches the expected activity AND we are
+			// within the debounce time window.
 			//
-			// check GPU memory budget and trigger defrag if needed
-			// set anisotropy override for detail texture pass
-			// rebuild index list for alpha-blend depth-sort pass
-			// patch address translation table for texture streaming
-			// recalculate tangent space for normal map sampling
-			// rebuild render mesh index buffer after sort
-			// check whether particles require depth-sorted submission
+			// The time check is critical: without it, consecutive same-activity
+			// operations (e.g. melee push → push) would be permanently blocked
+			// because locallyApplied stays true and cachedSeqAct always matches.
+			// Within one action (~30ms burst of SetIdealActivity calls), the time
+			// check blocks re-picks (prevents held-push twitching).  Between
+			// actions (>0.15s apart), the time check passes, allowing a fresh
+			// random pick for the new action.
 			int cachedSeqAct = pViewModel->GetSequenceActivityOffset(F::SModify.locallyChosenSeq);
 			if (cachedSeqAct == act && (currentTime - F::SModify.lastPickTime) < debounceWindow) {
 				return;
@@ -386,8 +552,17 @@ static void ApplyIdealActivityPick(C_BaseCombatWeapon* pThis,
 		}
 	}
 
-	int newSeq = pViewModel->SelectRandomSequence(act);
-	if (newSeq == -1) newSeq = fallbackSeq;
+	// Anti-flicker: when a fallbackSeq is provided it is the engine's already-chosen
+	// sequence (captured by SWS::Detour via insideSetIdealActivityPickedSeq).  Using it
+	// directly avoids a second independent SelectRandomSequence call that could return a
+	// different variant than what the engine started playing, which would cause a
+	// mismatch between the local animation and the server-confirmed one (1-frame flicker).
+	int newSeq;
+	if (fallbackSeq != -1) {
+		newSeq = fallbackSeq;
+	} else {
+		newSeq = pViewModel->SelectRandomSequence(act);
+	}
 	if (G::Vars.sequenceLog) spdlog::info("[SeqMod] SetIdealActivity: PICK{} entindex={} activity={} seq={} weaponID={}", logSuffix, pThis->entindex(), act, newSeq, weaponID);
 	if (newSeq == -1) return;
 
@@ -396,8 +571,8 @@ static void ApplyIdealActivityPick(C_BaseCombatWeapon* pThis,
 	F::SModify.locallyChosenWeaponEntIdx = pThis->entindex();
 	F::SModify.lastPickTime = currentTime;
 	F::SModify.locallyApplied = false;
-	// patch depth stencil view for MSAA transparent pass
-	// cannot overwrite the new action's draw call batch index.
+	// Invalidate parity and serverSeq caches so the old action's cached entry
+	// cannot overwrite the new action's sequence.
 	F::SModify.lastProcessedAnimParity = -1;
 	F::SModify.animParityChosenSeq = -1;
 	F::SModify.lastLayerPickServerSeq = -1;
@@ -409,14 +584,82 @@ static void ApplyIdealActivityPick(C_BaseCombatWeapon* pThis,
 
 bool __fastcall BaseCombatWeapon::SetIdealActivity::Detour(C_BaseCombatWeapon* pThis, void* edx, int a2)
 {
-	// 更新光探针辐照度积分缓存
-	/*update per-frame SSAO kernel sample set*/
+	// ADS: Activity重定向 — redirect a2 to the ADS activity before calling the original
+	// SetIdealActivity, so that the engine writes the ADS sequence to the viewmodel instead
+	// of normalFireSeq/normalPushSeq.  Without this, CBaseCombatWeapon::SetIdealActivity
+	// internally calls SendViewModelMatchingSequence on the viewmodel with the normal sequence,
+	// writing it to m_nLayerSequence and causing 1–3 frames of flicker before the server
+	// packet arrives and HookedLayerSequence corrects it.  Redirecting a2 to the ADS activity
+	// causes original SIA to fail silently (weapon model lacks the ADS activity), so it never
+	// writes normalFireSeq/normalPushSeq.  A pre-recorded ADS sequence is stored in
+	// locallyChosenSeq for HLS/HAP LOCAL-REUSE so the server packet is handled correctly.
+	//
+	// After the original SIA call we also call SendViewModelAnim(locallyChosenSeq) to
+	// guarantee m_nLayerSequence holds exactly the sequence that RecordLocalChoice stored:
+	//  • For Necola custom ADS activities (>= 2001): the original SIA's internal
+	//    SelectWeightedSequence returns -1 (engine doesn't know activity 2001), so SIA fails
+	//    silently and m_nLayerSequence is never updated locally.  The animation only starts
+	//    when the server packet arrives — visible as a delayed start / flicker.
+	//  • For engine-native ADS activities (< 2001): the original SIA's SWS independently
+	//    picks a random variant that may differ from the one RecordLocalChoice stored.
+	//    LOCAL-REUSE in HookedLayerSequence then writes the stored seq, restarting the
+	//    already-playing (different variant) animation — 1-frame flicker.
+	int adsOrigAct = -1;                    // original activity before ADS redirect (used post-call)
+	C_TerrorWeapon* pAdsWeaponForPostCall = nullptr;  // weapon for post-call SendViewModelAnim
+	if (G::Vars.enableAdsSupport && F::AdsMgr.NeedsRemapping()
+			&& G::Util.isNecolaActivity(a2)) {
+		C_TerrorPlayer* pLocalAds = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
+		if (pLocalAds && !pLocalAds->deadflag()) {
+			C_TerrorWeapon* pWeaponAds = pLocalAds->GetActiveWeapon()->As<C_TerrorWeapon*>();
+			if (pWeaponAds && pWeaponAds->entindex() == pThis->entindex()) {
+				int origAct = a2;
+				int adsAct = F::AdsMgr.GetAdsRemappedActivity(a2);
+				if (adsAct != -1) {
+					a2 = adsAct;
+					C_BaseViewModel* pVMAds = pLocalAds->m_hViewModel()->As<C_BaseViewModel*>();
+					if (pVMAds) {
+						C_BaseAnimating* pAnimAds = pVMAds->GetBaseAnimating();
+						if (pAnimAds) {
+							int adsSeq = F::AdsSupport::LookupRandomSequenceForActivity(pAnimAds, adsAct);
+							if (adsSeq == -1 && F::AdsMgr.IsMixedActive() && F::AdsMgr.IsAdsActive()) {
+								int nonMixedAct = F::AdsMgr.GetNonMixedAdsRemappedActivity(origAct);
+								if (nonMixedAct != -1 && nonMixedAct != adsAct)
+									adsSeq = F::AdsSupport::LookupRandomSequenceForActivity(pAnimAds, nonMixedAct);
+							}
+							if (adsSeq != -1) {
+								F::SModify.RecordLocalChoice(adsSeq, origAct, pWeaponAds->entindex(), I::GlobalVars->curtime);
+								if (G::Vars.adsLog) spdlog::info("[ADS] SetIdealActivity: redirect {} -> {} seq={}", origAct, a2, adsSeq);
+								// Hoist for post-call application (see SendViewModelAnim below)
+								adsOrigAct            = origAct;
+								pAdsWeaponForPostCall  = pWeaponAds;
+							} else {
+								if (G::Vars.adsLog) spdlog::info("[ADS] SetIdealActivity: redirect {} -> {} (no ADS seq found)", origAct, a2);
+								// No ADS animation for this activity.  For shove/reload actions,
+								// exit ADS immediately and restore the original activity so the
+								// normal (non-ADS) path handles the action.  Without this:
+								//   â¢ locallyChosenSeq/Act remain at the previous fire values,
+								//     causing STALE-SKIP in HAP to apply the fire animation to
+								//     the shove (Bug 2).
+								//   â¢ ADS is never exited, so the shove plays in ADS posture
+								//     with the wrong animation (Bug 3).
+								if (G::Util.IsReloadOrMeleeActivity(origAct)) {
+									if (G::Vars.adsLog) spdlog::info("[ADS] SetIdealActivity: SilentExitADS for no-ADS action origAct={}", origAct);
+									F::AdsMgr.SilentExitADS();
+									a2 = origAct;  // restore so normal SIA path handles the action
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 
-	// mark light probe dirty for radiance re-integration
-	// precompute spherical harmonic coefficients for ambient lighting
-	// draw call batch index picking).  When a2 is NOT a Necola layer activity (e.g. ACT_VM_RELOAD=193)
-	// advance animation tick for blend tree evaluation
-	// release staging buffer after upload completes
+	// Guard flag so SelectWeightedSequence::Detour knows not to do RECORD-LOCAL when
+	// called internally by the original SetIdealActivity (this detour handles its own
+	// sequence picking).  When a2 is NOT a Necola layer activity (e.g. ACT_VM_RELOAD=193)
+	// but the original resolves to one (e.g. ACT_VM_RELOAD_LAYER=1264),
+	// SelectWeightedSequence::Detour captures the result in insideSetIdealActivityPickedAct/Seq.
 	F::SModify.insideSetIdealActivityPickedAct = -1;
 	F::SModify.insideSetIdealActivityPickedSeq = -1;
 	F::SModify.insideSetIdealActivity = true;
@@ -429,18 +672,82 @@ bool __fastcall BaseCombatWeapon::SetIdealActivity::Detour(C_BaseCombatWeapon* p
 
 	if (G::Vars.animSequenceModify) {
 		if (G::Util.isNecolaActivity(a2)) {
-			// flush all pending descriptor writes before draw
-			ApplyIdealActivityPick(pThis, a2, -1, "");
+			// Direct path: a2 is already a Necola layer activity (e.g. fire, deploy).
+			// Pass insidePickedSeq when SWS::Detour captured the engine's actual pick
+			// for this activity (including ADS-remapped sequences captured with the
+			// anti-flicker fix in SWS::Detour).  ApplyIdealActivityPick will use it
+			// directly instead of calling SelectRandomSequence again, ensuring the
+			// locally-started animation and the server-confirmed one use the same
+			// sequence variant.
+			int seqToUse = (insidePickedAct == a2 && insidePickedSeq != -1) ? insidePickedSeq : -1;
+			// ADS fix: when ADS/MIXED is active and this activity would be remapped, look up
+			// the ADS sequence to use as seqToUse.  Without this, when insidePickedSeq is -1,
+			// ApplyIdealActivityPick falls through to pViewModel->SelectRandomSequence(a2)
+			// which returns a NORMAL (non-ADS) sequence.  This happens because
+			// SelectWeightedSequence inside the original SetIdealActivity is called on the
+			// weapon entity (not the viewmodel), so the CTerrorViewModel class-ID check in
+			// SWS::Detour fails and insidePickedSeq stays -1.  The normal sequence then gets
+			// stored in locallyChosenSeq, causing HookedLayerSequence/HookedAnimationParity
+			// LOCAL-REUSE to apply the normal fire/shove animation while ADS is active.
+			if (seqToUse == -1 && G::Vars.enableAdsSupport && F::AdsMgr.NeedsRemapping()) {
+				C_TerrorPlayer* pLocalAds = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
+				if (pLocalAds && !pLocalAds->deadflag()) {
+					C_TerrorWeapon* pWeaponAds = pLocalAds->GetActiveWeapon()->As<C_TerrorWeapon*>();
+					if (pWeaponAds && pWeaponAds->entindex() == pThis->entindex()) {
+						C_BaseViewModel* pVMAds = pLocalAds->m_hViewModel()->As<C_BaseViewModel*>();
+						if (pVMAds) {
+							int adsAct = F::AdsMgr.GetAdsRemappedActivity(a2);
+							if (adsAct != -1) {
+								C_BaseAnimating* pAnimAds = pVMAds->GetBaseAnimating();
+								if (pAnimAds) {
+									int adsSeq = F::AdsSupport::LookupRandomSequenceForActivity(pAnimAds, adsAct);
+									// MIXED fallback: Mode 2 MIXED may have no MIXED ACT sequences;
+									// fall back to non-MIXED ADS version.
+									if (adsSeq == -1 && F::AdsMgr.IsMixedActive() && F::AdsMgr.IsAdsActive()) {
+										int nonMixedAct = F::AdsMgr.GetNonMixedAdsRemappedActivity(a2);
+										if (nonMixedAct != -1 && nonMixedAct != adsAct)
+											adsSeq = F::AdsSupport::LookupRandomSequenceForActivity(pAnimAds, nonMixedAct);
+									}
+									if (adsSeq != -1) {
+										seqToUse = adsSeq;
+										if (G::Vars.adsLog) spdlog::info("[ADS] SetIdealActivity: ADS-SEQ-OVERRIDE act={} adsAct={} seq={}", a2, adsAct, seqToUse);
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			ApplyIdealActivityPick(pThis, a2, seqToUse, "");
 		} else if (insidePickedAct != -1 && insidePickedSeq != -1
 				&& G::Util.isNecolaActivity(insidePickedAct)) {
-			// advance the global frame parity counter
-			// flush GPU upload ring buffer and advance write pointer
-			// re-upload skinning matrix palette to shader constant buffer
-			// check render queue depth for backpressure throttling
-			// server's reload data, causing the fire GPU skinning compute dispatch to keep playing.
+			// Resolved path: a2 is a raw activity (e.g. ACT_VM_RELOAD=193) that the
+			// original call mapped to a Necola layer activity (e.g. ACT_VM_RELOAD_LAYER=1264).
+			// Without handling this, locallyChosenAct would remain at the previous action
+			// (e.g. fire=1252) and STALE-SKIP in HookedLayerSequence would block the
+			// server's reload data, causing the fire animation to keep playing.
 			ApplyIdealActivityPick(pThis, insidePickedAct, insidePickedSeq, " (resolved)");
 		}
 	}
+	// ADS anti-flicker post-call: ensure m_nLayerSequence holds exactly the sequence that
+	// RecordLocalChoice stored (locallyChosenSeq), so LOCAL-REUSE in HookedLayerSequence /
+	// HookedAnimationParity writes the same value that is already playing — no animation
+	// restart / flicker.  adsOrigAct is set above only when the ADS redirect ran and
+	// RecordLocalChoice was invoked.  We use locallyChosenSeq (not the pre-captured adsSeq)
+	// so that if RecordLocalChoice was debounced (e.g. SendWeaponAnim::Detour already
+	// recorded an identical action a moment before), we still write the debounced value that
+	// was actually stored.
+	// FIX: dont use this code, cause error!!
+	/*
+	if (adsOrigAct != -1 && pAdsWeaponForPostCall != nullptr
+			&& G::Vars.enableAdsSupport && F::AdsMgr.NeedsRemapping()
+			&& F::SModify.locallyChosenAct == adsOrigAct
+			&& F::SModify.locallyChosenSeq != -1
+			&& F::SModify.locallyChosenWeaponEntIdx == pThis->entindex()) {
+		if (G::Vars.adsLog) spdlog::info("[ADS] SetIdealActivity: anti-flicker SendViewModelAnim seq={} act={}", F::SModify.locallyChosenSeq, adsOrigAct);
+		pAdsWeaponForPostCall->SendViewModelAnim(F::SModify.locallyChosenSeq);
+	}
+	*/
 	return ret;
 }
 
@@ -448,7 +755,7 @@ bool __fastcall BaseCombatWeapon::SetIdealActivity::Detour(C_BaseCombatWeapon* p
 void BaseCombatWeapon::Init()
 {
 	
-	//flush the bone cache before matrix rebuild
+	//GetWpnData
 	{
 		using namespace GetWpnData;
 		const FN pfGetWpnData = reinterpret_cast<FN>(U::Offsets.m_dwGetWpnData);
@@ -457,25 +764,25 @@ void BaseCombatWeapon::Init()
 		}
 	}
 
-	//schedule cascade shadow map regeneration pass
+	//GetWorldModel
 	{
 		using namespace GetWorldModel;
 		const FN pfGetWorldModel = reinterpret_cast<FN>(U::Offsets.m_dwGetWorldModel);
 		if( pfGetWorldModel ) {
-			Func.Init(pfGetWorldModel, &Detour);
+			//Func.Init(pfGetWorldModel, &Detour);
 		}
 	}
 
-	//upload updated draw-indirect argument list to GPU
+	//GetViewModel
 	{
 		using namespace GetViewModel;
 		const FN pfGetViewModel = reinterpret_cast<FN>(U::Offsets.m_dwGetViewModel);
 		if( pfGetViewModel ) {
-			Func.Init(pfGetViewModel, &Detour);
+			//Func.Init(pfGetViewModel, &Detour);
 		}
 	}
 
-	//flush the bone cache before matrix rebuild
+	//FireBullet
 	{
 		using namespace FireBullet;
 		const FN pfFireBullet = reinterpret_cast<FN>(U::Offsets.m_dwFireBullet);
@@ -484,7 +791,7 @@ void BaseCombatWeapon::Init()
 		}
 	}
 
-	//rollback sequence table on overflow
+	//SendWeaponAnim
 	{
 		using namespace SendWeaponAnim;
 		const FN pfSendWeaponAnim = reinterpret_cast<FN>(U::Offsets.m_dwSendWeaponAnim);
@@ -493,7 +800,7 @@ void BaseCombatWeapon::Init()
 		}
 	}
 
-	//precompute spherical harmonic coefficients for ambient lighting
+	//SetIdealActivity
 	{
 		using namespace SetIdealActivity;
 		const FN pfSetIdealActivity = reinterpret_cast<FN>(U::Offsets.m_dwSetIdealActivity);

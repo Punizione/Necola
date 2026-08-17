@@ -64,6 +64,10 @@ public:
 	virtual int						GetSurfacepropsForVirtualTerrain(int index) = 0;
 	virtual bool					UsesEnvCubemap(const model_t* model) const = 0;
 	virtual bool					UsesStaticLighting(const model_t* model) const = 0;
+
+	inline void CModelLoader_UnloadModel(const model_t* model) {
+		reinterpret_cast<void(__stdcall*)(const model_t*)>(U::Offsets.m_dwUnloadModel)(model);	
+	}
 };
 
 

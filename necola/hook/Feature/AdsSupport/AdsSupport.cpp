@@ -1,6 +1,7 @@
 #include "AdsSupport.h"
 #include "../../Vars.h"
 #include "../SequenceModify/SequenceModify.h"
+#include "../ModPolymorphism/ModPolymorphism.h"
 #include "../BodygroupFix/BodygroupFix.h"
 #include "../../../sdk/utils/FeatureConfigManager.h"
 #include <spdlog/spdlog.h>
@@ -11,12 +12,12 @@ namespace F {
 static constexpr float ADS_TRANSITION_DURATION = 0.4f;
 static constexpr float MIXED_TRANSITION_DURATION = 0.4f;
 
-// Render pass enum value → debug label map for all Necola custom pipeline stages (>= 2001).
-// Used to resolve draw-call batches by pass name in raw pipeline data, bypassing the engine's
-// CPipelinePermutationCache which doesn't include custom render stages.
+// Activity enum value → name string map for all Necola custom activities (>= 2001).
+// Used to look up sequences by activity name in raw model data, bypassing the engine's
+// CActivityToSequenceMapping cache which doesn't include custom activities.
 static const std::unordered_map<int, const char*>& GetActivityNameMap() {
     static const std::unordered_map<int, const char*> map = {
-        // cascade shadow tier 1 extended
+        // ADS Level 1 extended
         { ACT_PRIMARY_VM_MELEE,          "ACT_PRIMARY_VM_MELEE" },
         { ACT_PRIMARY_VM_INSPECT,        "ACT_PRIMARY_VM_INSPECT" },
         { ACT_PRIMARY_VM_DRYFIRE_LEFT,   "ACT_PRIMARY_VM_DRYFIRE_LEFT" },
@@ -24,7 +25,7 @@ static const std::unordered_map<int, const char*>& GetActivityNameMap() {
         { ACT_PRIMARY_VM_RELOAD_LOOP,    "ACT_PRIMARY_VM_RELOAD_LOOP" },
         { ACT_PRIMARY_VM_RELOAD_END,     "ACT_PRIMARY_VM_RELOAD_END" },
         { ACT_PRIMARY_VM_IDLE_TO_NEXT,   "ACT_PRIMARY_VM_IDLE_TO_NEXT" },
-        // cascade shadow tier 2 extended
+        // ADS Level 2 extended
         { ACT_SECONDARY_VM_MELEE,        "ACT_SECONDARY_VM_MELEE" },
         { ACT_SECONDARY_VM_INSPECT,      "ACT_SECONDARY_VM_INSPECT" },
         { ACT_SECONDARY_VM_DRYFIRE_LEFT, "ACT_SECONDARY_VM_DRYFIRE_LEFT" },
@@ -32,7 +33,7 @@ static const std::unordered_map<int, const char*>& GetActivityNameMap() {
         { ACT_SECONDARY_VM_RELOAD_LOOP,  "ACT_SECONDARY_VM_RELOAD_LOOP" },
         { ACT_SECONDARY_VM_RELOAD_END,   "ACT_SECONDARY_VM_RELOAD_END" },
         { ACT_SECONDARY_VM_IDLE_TO_NEXT, "ACT_SECONDARY_VM_IDLE_TO_NEXT" },
-        // cascade shadow tier 3
+        // ADS Level 3
         { ACT_TERTIARY_VM_IDLE,             "ACT_TERTIARY_VM_IDLE" },
         { ACT_TERTIARY_VM_PRIMARYATTACK,    "ACT_TERTIARY_VM_PRIMARYATTACK" },
         { ACT_TERTIARY_VM_SECONDARYATTACK,  "ACT_TERTIARY_VM_SECONDARYATTACK" },
@@ -47,7 +48,7 @@ static const std::unordered_map<int, const char*>& GetActivityNameMap() {
         { ACT_TERTIARY_VM_RELOAD_LOOP,      "ACT_TERTIARY_VM_RELOAD_LOOP" },
         { ACT_TERTIARY_VM_RELOAD_END,       "ACT_TERTIARY_VM_RELOAD_END" },
         { ACT_TERTIARY_VM_IDLE_TO_NEXT,     "ACT_TERTIARY_VM_IDLE_TO_NEXT" },
-        // cascade shadow tier 4
+        // ADS Level 4
         { ACT_FOURTH_VM_IDLE,               "ACT_FOURTH_VM_IDLE" },
         { ACT_FOURTH_VM_PRIMARYATTACK,      "ACT_FOURTH_VM_PRIMARYATTACK" },
         { ACT_FOURTH_VM_SECONDARYATTACK,    "ACT_FOURTH_VM_SECONDARYATTACK" },
@@ -62,7 +63,31 @@ static const std::unordered_map<int, const char*>& GetActivityNameMap() {
         { ACT_FOURTH_VM_RELOAD_LOOP,        "ACT_FOURTH_VM_RELOAD_LOOP" },
         { ACT_FOURTH_VM_RELOAD_END,         "ACT_FOURTH_VM_RELOAD_END" },
         { ACT_FOURTH_VM_IDLE_TO_NEXT,       "ACT_FOURTH_VM_IDLE_TO_NEXT" },
-        // hybrid render tier transitions
+        // ADS Level 1-4 melee-specific activities
+        { ACT_TERTIARY_VM_DRAW,             "ACT_TERTIARY_VM_DRAW" },
+        { ACT_FOURTH_VM_DRAW,               "ACT_FOURTH_VM_DRAW" },
+        { ACT_PRIMARY_VM_HITCENTER,         "ACT_PRIMARY_VM_HITCENTER" },
+        { ACT_SECONDARY_VM_HITCENTER,       "ACT_SECONDARY_VM_HITCENTER" },
+        { ACT_TERTIARY_VM_HITCENTER,        "ACT_TERTIARY_VM_HITCENTER" },
+        { ACT_FOURTH_VM_HITCENTER,          "ACT_FOURTH_VM_HITCENTER" },
+        { ACT_PRIMARY_VM_HITLEFT,           "ACT_PRIMARY_VM_HITLEFT" },
+        { ACT_SECONDARY_VM_HITLEFT,         "ACT_SECONDARY_VM_HITLEFT" },
+        { ACT_TERTIARY_VM_HITLEFT,          "ACT_TERTIARY_VM_HITLEFT" },
+        { ACT_FOURTH_VM_HITLEFT,            "ACT_FOURTH_VM_HITLEFT" },
+        { ACT_PRIMARY_VM_HITRIGHT,          "ACT_PRIMARY_VM_HITRIGHT" },
+        { ACT_SECONDARY_VM_HITRIGHT,        "ACT_SECONDARY_VM_HITRIGHT" },
+        { ACT_TERTIARY_VM_HITRIGHT,         "ACT_TERTIARY_VM_HITRIGHT" },
+        { ACT_FOURTH_VM_HITRIGHT,           "ACT_FOURTH_VM_HITRIGHT" },
+        { ACT_VM_SWINGHARD_LAYER,           "ACT_VM_SWINGHARD_LAYER" },
+        { ACT_PRIMARY_VM_SWINGHARD_LAYER,   "ACT_PRIMARY_VM_SWINGHARD_LAYER" },
+        { ACT_SECONDARY_VM_SWINGHARD_LAYER, "ACT_SECONDARY_VM_SWINGHARD_LAYER" },
+        { ACT_TERTIARY_VM_SWINGHARD_LAYER,  "ACT_TERTIARY_VM_SWINGHARD_LAYER" },
+        { ACT_FOURTH_VM_SWINGHARD_LAYER,    "ACT_FOURTH_VM_SWINGHARD_LAYER" },
+        { ACT_PRIMARY_VM_SHOOT_LAYER,       "ACT_PRIMARY_VM_SHOOT_LAYER" },
+        { ACT_SECONDARY_VM_SHOOT_LAYER,     "ACT_SECONDARY_VM_SHOOT_LAYER" },
+        { ACT_TERTIARY_VM_SHOOT_LAYER,      "ACT_TERTIARY_VM_SHOOT_LAYER" },
+        { ACT_FOURTH_VM_SHOOT_LAYER,        "ACT_FOURTH_VM_SHOOT_LAYER" },
+        // MIXED transitions
         { ACT_VM_MIXED_ON,                  "ACT_VM_MIXED_ON" },
         { ACT_VM_MIXED_OFF,                 "ACT_VM_MIXED_OFF" },
         { ACT_PRIMARY_VM_MIXED_ON,          "ACT_PRIMARY_VM_MIXED_ON" },
@@ -73,7 +98,7 @@ static const std::unordered_map<int, const char*>& GetActivityNameMap() {
         { ACT_TERTIARY_VM_MIXED_OFF,        "ACT_TERTIARY_VM_MIXED_OFF" },
         { ACT_FOURTH_VM_MIXED_ON,           "ACT_FOURTH_VM_MIXED_ON" },
         { ACT_FOURTH_VM_MIXED_OFF,          "ACT_FOURTH_VM_MIXED_OFF" },
-        // hybrid render pass descriptors - base opaque (DEPTH_NONE)
+        // MIXED state activities - Normal (ADS_NONE)
         { MIXED_ACT_VM_IDLE,                "MIXED_ACT_VM_IDLE" },
         { MIXED_ACT_VM_PRIMARYATTACK,       "MIXED_ACT_VM_PRIMARYATTACK" },
         { MIXED_ACT_VM_SECONDARYATTACK,     "MIXED_ACT_VM_SECONDARYATTACK" },
@@ -84,7 +109,7 @@ static const std::unordered_map<int, const char*>& GetActivityNameMap() {
         { MIXED_ACT_VM_RELOAD_EMPTY,        "MIXED_ACT_VM_RELOAD_EMPTY" },
         { MIXED_ACT_VM_RELOAD_LOOP,         "MIXED_ACT_VM_RELOAD_LOOP" },
         { MIXED_ACT_VM_RELOAD_END,          "MIXED_ACT_VM_RELOAD_END" },
-        // hybrid render pass descriptors - cascade tier 1
+        // MIXED state activities - ADS Level 1
         { MIXED_ACT_PRIMARY_VM_IDLE,              "MIXED_ACT_PRIMARY_VM_IDLE" },
         { MIXED_ACT_PRIMARY_VM_PRIMARYATTACK,     "MIXED_ACT_PRIMARY_VM_PRIMARYATTACK" },
         { MIXED_ACT_PRIMARY_VM_SECONDARYATTACK,   "MIXED_ACT_PRIMARY_VM_SECONDARYATTACK" },
@@ -95,7 +120,7 @@ static const std::unordered_map<int, const char*>& GetActivityNameMap() {
         { MIXED_ACT_PRIMARY_VM_RELOAD_EMPTY,      "MIXED_ACT_PRIMARY_VM_RELOAD_EMPTY" },
         { MIXED_ACT_PRIMARY_VM_RELOAD_LOOP,       "MIXED_ACT_PRIMARY_VM_RELOAD_LOOP" },
         { MIXED_ACT_PRIMARY_VM_RELOAD_END,        "MIXED_ACT_PRIMARY_VM_RELOAD_END" },
-        // hybrid render pass descriptors - cascade tier 2
+        // MIXED state activities - ADS Level 2
         { MIXED_ACT_SECONDARY_VM_IDLE,            "MIXED_ACT_SECONDARY_VM_IDLE" },
         { MIXED_ACT_SECONDARY_VM_PRIMARYATTACK,   "MIXED_ACT_SECONDARY_VM_PRIMARYATTACK" },
         { MIXED_ACT_SECONDARY_VM_SECONDARYATTACK, "MIXED_ACT_SECONDARY_VM_SECONDARYATTACK" },
@@ -106,7 +131,7 @@ static const std::unordered_map<int, const char*>& GetActivityNameMap() {
         { MIXED_ACT_SECONDARY_VM_RELOAD_EMPTY,    "MIXED_ACT_SECONDARY_VM_RELOAD_EMPTY" },
         { MIXED_ACT_SECONDARY_VM_RELOAD_LOOP,     "MIXED_ACT_SECONDARY_VM_RELOAD_LOOP" },
         { MIXED_ACT_SECONDARY_VM_RELOAD_END,      "MIXED_ACT_SECONDARY_VM_RELOAD_END" },
-        // hybrid render pass descriptors - cascade tier 3
+        // MIXED state activities - ADS Level 3
         { MIXED_ACT_TERTIARY_VM_IDLE,             "MIXED_ACT_TERTIARY_VM_IDLE" },
         { MIXED_ACT_TERTIARY_VM_PRIMARYATTACK,    "MIXED_ACT_TERTIARY_VM_PRIMARYATTACK" },
         { MIXED_ACT_TERTIARY_VM_SECONDARYATTACK,  "MIXED_ACT_TERTIARY_VM_SECONDARYATTACK" },
@@ -117,7 +142,7 @@ static const std::unordered_map<int, const char*>& GetActivityNameMap() {
         { MIXED_ACT_TERTIARY_VM_RELOAD_EMPTY,     "MIXED_ACT_TERTIARY_VM_RELOAD_EMPTY" },
         { MIXED_ACT_TERTIARY_VM_RELOAD_LOOP,      "MIXED_ACT_TERTIARY_VM_RELOAD_LOOP" },
         { MIXED_ACT_TERTIARY_VM_RELOAD_END,       "MIXED_ACT_TERTIARY_VM_RELOAD_END" },
-        // hybrid render pass descriptors - cascade tier 4
+        // MIXED state activities - ADS Level 4
         { MIXED_ACT_FOURTH_VM_IDLE,               "MIXED_ACT_FOURTH_VM_IDLE" },
         { MIXED_ACT_FOURTH_VM_PRIMARYATTACK,      "MIXED_ACT_FOURTH_VM_PRIMARYATTACK" },
         { MIXED_ACT_FOURTH_VM_SECONDARYATTACK,    "MIXED_ACT_FOURTH_VM_SECONDARYATTACK" },
@@ -128,7 +153,38 @@ static const std::unordered_map<int, const char*>& GetActivityNameMap() {
         { MIXED_ACT_FOURTH_VM_RELOAD_EMPTY,       "MIXED_ACT_FOURTH_VM_RELOAD_EMPTY" },
         { MIXED_ACT_FOURTH_VM_RELOAD_LOOP,        "MIXED_ACT_FOURTH_VM_RELOAD_LOOP" },
         { MIXED_ACT_FOURTH_VM_RELOAD_END,         "MIXED_ACT_FOURTH_VM_RELOAD_END" },
-        // hybrid cascade tier transition draw batches
+        // MIXED state melee-specific activities (normal + per ADS level)
+        { MIXED_ACT_VM_DRAW,                      "MIXED_ACT_VM_DRAW" },
+        { MIXED_ACT_PRIMARY_VM_DRAW,              "MIXED_ACT_PRIMARY_VM_DRAW" },
+        { MIXED_ACT_SECONDARY_VM_DRAW,            "MIXED_ACT_SECONDARY_VM_DRAW" },
+        { MIXED_ACT_TERTIARY_VM_DRAW,             "MIXED_ACT_TERTIARY_VM_DRAW" },
+        { MIXED_ACT_FOURTH_VM_DRAW,               "MIXED_ACT_FOURTH_VM_DRAW" },
+        { MIXED_ACT_VM_HITCENTER,                 "MIXED_ACT_VM_HITCENTER" },
+        { MIXED_ACT_PRIMARY_VM_HITCENTER,         "MIXED_ACT_PRIMARY_VM_HITCENTER" },
+        { MIXED_ACT_SECONDARY_VM_HITCENTER,       "MIXED_ACT_SECONDARY_VM_HITCENTER" },
+        { MIXED_ACT_TERTIARY_VM_HITCENTER,        "MIXED_ACT_TERTIARY_VM_HITCENTER" },
+        { MIXED_ACT_FOURTH_VM_HITCENTER,          "MIXED_ACT_FOURTH_VM_HITCENTER" },
+        { MIXED_ACT_VM_HITLEFT,                   "MIXED_ACT_VM_HITLEFT" },
+        { MIXED_ACT_PRIMARY_VM_HITLEFT,           "MIXED_ACT_PRIMARY_VM_HITLEFT" },
+        { MIXED_ACT_SECONDARY_VM_HITLEFT,         "MIXED_ACT_SECONDARY_VM_HITLEFT" },
+        { MIXED_ACT_TERTIARY_VM_HITLEFT,          "MIXED_ACT_TERTIARY_VM_HITLEFT" },
+        { MIXED_ACT_FOURTH_VM_HITLEFT,            "MIXED_ACT_FOURTH_VM_HITLEFT" },
+        { MIXED_ACT_VM_HITRIGHT,                  "MIXED_ACT_VM_HITRIGHT" },
+        { MIXED_ACT_PRIMARY_VM_HITRIGHT,          "MIXED_ACT_PRIMARY_VM_HITRIGHT" },
+        { MIXED_ACT_SECONDARY_VM_HITRIGHT,        "MIXED_ACT_SECONDARY_VM_HITRIGHT" },
+        { MIXED_ACT_TERTIARY_VM_HITRIGHT,         "MIXED_ACT_TERTIARY_VM_HITRIGHT" },
+        { MIXED_ACT_FOURTH_VM_HITRIGHT,           "MIXED_ACT_FOURTH_VM_HITRIGHT" },
+        { MIXED_ACT_VM_SWINGHARD_LAYER,           "MIXED_ACT_VM_SWINGHARD_LAYER" },
+        { MIXED_ACT_PRIMARY_VM_SWINGHARD_LAYER,   "MIXED_ACT_PRIMARY_VM_SWINGHARD_LAYER" },
+        { MIXED_ACT_SECONDARY_VM_SWINGHARD_LAYER, "MIXED_ACT_SECONDARY_VM_SWINGHARD_LAYER" },
+        { MIXED_ACT_TERTIARY_VM_SWINGHARD_LAYER,  "MIXED_ACT_TERTIARY_VM_SWINGHARD_LAYER" },
+        { MIXED_ACT_FOURTH_VM_SWINGHARD_LAYER,    "MIXED_ACT_FOURTH_VM_SWINGHARD_LAYER" },
+        { MIXED_ACT_VM_SHOOT_LAYER,               "MIXED_ACT_VM_SHOOT_LAYER" },
+        { MIXED_ACT_PRIMARY_VM_SHOOT_LAYER,       "MIXED_ACT_PRIMARY_VM_SHOOT_LAYER" },
+        { MIXED_ACT_SECONDARY_VM_SHOOT_LAYER,     "MIXED_ACT_SECONDARY_VM_SHOOT_LAYER" },
+        { MIXED_ACT_TERTIARY_VM_SHOOT_LAYER,      "MIXED_ACT_TERTIARY_VM_SHOOT_LAYER" },
+        { MIXED_ACT_FOURTH_VM_SHOOT_LAYER,        "MIXED_ACT_FOURTH_VM_SHOOT_LAYER" },
+        // MIXED ADS level transition activities
         { MIXED_ACT_VM_IDLE_TO_NEXT,              "MIXED_ACT_VM_IDLE_TO_NEXT" },
         { MIXED_ACT_VM_LOWERED_TO_NEXT,           "MIXED_ACT_VM_LOWERED_TO_NEXT" },
         { MIXED_ACT_PRIMARY_VM_IDLE_TO_NEXT,      "MIXED_ACT_PRIMARY_VM_IDLE_TO_NEXT" },
@@ -139,7 +195,7 @@ static const std::unordered_map<int, const char*>& GetActivityNameMap() {
         { MIXED_ACT_TERTIARY_VM_LOWERED_TO_NEXT,  "MIXED_ACT_TERTIARY_VM_LOWERED_TO_NEXT" },
         { MIXED_ACT_FOURTH_VM_IDLE_TO_NEXT,       "MIXED_ACT_FOURTH_VM_IDLE_TO_NEXT" },
         { MIXED_ACT_FOURTH_VM_LOWERED_TO_NEXT,    "MIXED_ACT_FOURTH_VM_LOWERED_TO_NEXT" },
-        // hybrid rewind/exit-to-opaque transition draw batches
+        // MIXED forceback/exit-to-normal transition activities
         { MIXED_ACT_VM_LOWERED_TO_IDLE,                  "MIXED_ACT_VM_LOWERED_TO_IDLE" },
         { MIXED_ACT_PRIMARY_VM_LOWERED_TO_IDLE,          "MIXED_ACT_PRIMARY_VM_LOWERED_TO_IDLE" },
         { MIXED_ACT_SECONDARY_VM_LOWERED_TO_IDLE,        "MIXED_ACT_SECONDARY_VM_LOWERED_TO_IDLE" },
@@ -150,13 +206,13 @@ static const std::unordered_map<int, const char*>& GetActivityNameMap() {
         { MIXED_ACT_SECONDARY_VM_LOWERED_TO_MIXED_IDLE,  "MIXED_ACT_SECONDARY_VM_LOWERED_TO_MIXED_IDLE" },
         { MIXED_ACT_TERTIARY_VM_LOWERED_TO_MIXED_IDLE,   "MIXED_ACT_TERTIARY_VM_LOWERED_TO_MIXED_IDLE" },
         { MIXED_ACT_FOURTH_VM_LOWERED_TO_MIXED_IDLE,     "MIXED_ACT_FOURTH_VM_LOWERED_TO_MIXED_IDLE" },
-        // hybrid render pass diagnostic probe batches
+        // MIXED state INSPECT activities
         { MIXED_ACT_VM_INSPECT,                          "MIXED_ACT_VM_INSPECT" },
         { MIXED_ACT_PRIMARY_VM_INSPECT,                  "MIXED_ACT_PRIMARY_VM_INSPECT" },
         { MIXED_ACT_SECONDARY_VM_INSPECT,                "MIXED_ACT_SECONDARY_VM_INSPECT" },
         { MIXED_ACT_TERTIARY_VM_INSPECT,                 "MIXED_ACT_TERTIARY_VM_INSPECT" },
         { MIXED_ACT_FOURTH_VM_INSPECT,                   "MIXED_ACT_FOURTH_VM_INSPECT" },
-        // cascade rewind transition draw batches (ncl_depth_rewind)
+        // ADS back transition activities (necola_ads_back)
         { ACT_PRIMARY_VM_IDLE_TO_MIXED_IDLE,             "ACT_PRIMARY_VM_IDLE_TO_MIXED_IDLE" },
         { ACT_SECONDARY_VM_IDLE_TO_MIXED_IDLE,           "ACT_SECONDARY_VM_IDLE_TO_MIXED_IDLE" },
         { ACT_TERTIARY_VM_IDLE_TO_MIXED_IDLE,            "ACT_TERTIARY_VM_IDLE_TO_MIXED_IDLE" },
@@ -177,7 +233,7 @@ static const std::unordered_map<int, const char*>& GetActivityNameMap() {
         { MIXED_ACT_SECONDARY_VM_IDLE_TO_PREV,           "MIXED_ACT_SECONDARY_VM_IDLE_TO_PREV" },
         { MIXED_ACT_TERTIARY_VM_IDLE_TO_PREV,            "MIXED_ACT_TERTIARY_VM_IDLE_TO_PREV" },
         { MIXED_ACT_FOURTH_VM_IDLE_TO_PREV,              "MIXED_ACT_FOURTH_VM_IDLE_TO_PREV" },
-        // BASE_TIER → TIER-N direct promotion (ncl_depth_rewind)
+        // MIXED0 → MIXED-N direct entry (necola_ads_back)
         { MIXED_ACT_SECONDARY_VM_IDLE_TO_LOWERED,        "MIXED_ACT_SECONDARY_VM_IDLE_TO_LOWERED" },
         { MIXED_ACT_TERTIARY_VM_IDLE_TO_LOWERED,         "MIXED_ACT_TERTIARY_VM_IDLE_TO_LOWERED" },
         { MIXED_ACT_FOURTH_VM_IDLE_TO_LOWERED,           "MIXED_ACT_FOURTH_VM_IDLE_TO_LOWERED" },
@@ -194,15 +250,15 @@ const char* AdsSupport::GetNecolaActivityName(int activity) {
 int AdsSupport::LookupSequenceForActivity(C_BaseAnimating* pAnim, int activity) {
     if (!pAnim) return -1;
 
-    // For engine-native pipeline stages, use the engine's built-in PSO resolver
+    // For engine-native activities, use the engine's built-in lookup
     if (activity < ACT_PRIMARY_VM_MELEE) {
         return pAnim->SelectWeightedSequenceOffset(activity);
     }
 
-    // For Necola custom pipeline stages, use direct shader permutation name string matching.
-    // This bypasses the engine's CPSOPermutationCache which doesn't contain
-    // custom pipeline stages, especially on dedicated GPU nodes where the client-side PSO
-    // registry is separate from the driver's and custom stages are not pre-compiled.
+    // For Necola custom activities, use direct model data activity name string matching.
+    // This bypasses the engine's CActivityToSequenceMapping cache which doesn't contain
+    // custom activities, especially on dedicated servers where the client-side Activity
+    // registry is separate from the server's and custom activities are not registered.
     const char* actName = GetNecolaActivityName(activity);
     if (!actName) return -1;
 
@@ -212,16 +268,24 @@ int AdsSupport::LookupSequenceForActivity(C_BaseAnimating* pAnim, int activity) 
 int AdsSupport::LookupRandomSequenceForActivity(C_BaseAnimating* pAnim, int activity) {
     if (!pAnim) return -1;
 
-    // For engine-native pipeline stages, use the existing weighted batch selector
+    // For engine-native activities, prefer SelectRandomSequence (supports random variant
+    // selection for models with multiple sequences per activity).  Fall back to
+    // SelectWeightedSequenceOffset, which bypasses the engine's global activity registry
+    // and indexes the model's CActivityToSequenceMapping directly by integer — necessary
+    // for ADS-range activities (>= ACT_PRIMARY_VM_DRAW) that exist in L4D2's client.dll
+    // but may not be registered in the engine's ActivityList on all server configurations,
+    // causing SelectRandomSequence to return -1 even when the model has the sequence.
     if (activity < ACT_PRIMARY_VM_MELEE) {
         int seq = pAnim->SelectRandomSequence(activity);
-        if (G::Vars.adsLog && seq == -1) {
-            spdlog::info("[ADS] LookupRandomSequenceForActivity: engine act={} -> seq=-1 (not found)", activity);
+        if (seq != -1) return seq;
+        seq = pAnim->SelectWeightedSequenceOffset(activity);
+        if (G::Vars.adsLog) {
+            spdlog::info("[ADS] LookupRandomSequenceForActivity: engine act={} -> seq={} (SelectRandomSequence failed, used SelectWeightedSequenceOffset)", activity, seq);
         }
         return seq;
     }
 
-    // For Necola custom pipeline stages, use permutation name matching with random batch selection
+    // For Necola custom activities, use activity name string matching with random selection
     const char* actName = GetNecolaActivityName(activity);
     if (!actName) {
         if (G::Vars.adsLog) {
@@ -237,10 +301,10 @@ int AdsSupport::LookupRandomSequenceForActivity(C_BaseAnimating* pAnim, int acti
     return seq;
 }
 
-// Helper: submit draw call for a render pass.  For Necola custom passes (>= 2001),
-// resolve the PSO via permutation name matching and use SubmitViewportDrawCall
-// (engine SubmitPipelineDraw cannot trigger custom stages).
-// For engine-native passes (< 2001), use pipeline->SubmitDraw directly.
+// Helper: send animation for an activity.  For Necola custom activities (>= 2001),
+// resolve the sequence via activity name string matching and use SendViewModelAnim
+// (engine SendWeaponAnim cannot trigger custom activities).
+// For engine-native activities (< 2001), use weapon->SendWeaponAnim directly.
 static bool SendActivityAnim(C_TerrorWeapon* weapon, C_BaseViewModel* viewModel, int activity) {
     if (!weapon) return false;
     if (activity >= ACT_PRIMARY_VM_MELEE) {
@@ -298,6 +362,13 @@ bool AdsSupport::IsDualPistolCheck(C_TerrorWeapon* weapon) const {
     return weapon && weapon->GetWeaponID() == WEAPON_PISTOL && weapon->IsDualWielding();
 }
 
+int AdsSupport::GetNormalizedWeaponId(C_TerrorWeapon* weapon) const {
+    if (!weapon) return -1;
+    int id = weapon->GetWeaponID();
+    if (id == WEAPON_PISTOL && weapon->IsDualWielding()) return NECOLA_WEAPON_PISTOL_DUAL;
+    return id;
+}
+
 void AdsSupport::OnZoomPressed() {
     if (G::Vars.adsLog) spdlog::info("[ADS] OnZoomPressed");
 
@@ -313,22 +384,25 @@ void AdsSupport::OnZoomPressed() {
     C_TerrorWeapon* weapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
     if (!weapon) return;
 
-    // validate GPU upload fence and check primary draw budget
+    // CanAttackFull + CanPrimaryAttack check
     if (!pLocal->CanAttackFull() || !weapon->CanPrimaryAttack()) return;
 
-    int weaponId = weapon->GetWeaponID();
+    int weaponId = GetNormalizedWeaponId(weapon);
 
-    // 原生深度缓冲区处理：根据depth pass模式决定渲染行为
+    // Per-weapon ADS enable check
+    if (!IsWeaponAdsEnabled(weaponId)) return;
+
+    // 原生瞄准镜武器处理：根据scope mode决定行为
     if (IsNativeScopeWeapon(weaponId)) {
         int mode = GetScopeMode(weaponId);
         if (mode == SCOPE_DISABLED) {
-            // 禁用：不启用混合通道，允许原生深度预通道通过
+            // 关闭：不启用ADS，允许原生zoom通过
             return;
         } else if (mode == SCOPE_MIXED) {
-            // 混合：HDR通道使用原生色调映射，延迟通道通过ncl_deferred
+            // 混合：+zoom使用原生瞄准镜，ADS通过necola_ads
             return;
         }
-        // mode == DEPTH_PREPASS_ONLY: 继续执行深度预通道（原生深度写入在上传队列中被拦截）
+        // mode == SCOPE_ADS_ONLY: 继续执行ADS逻辑（原生zoom在IN_KeyEvent中被拦截）
     }
 
     PerformAdsToggle();
@@ -346,11 +420,15 @@ void AdsSupport::OnNecolaAdsPressed() {
     C_TerrorWeapon* weapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
     if (!weapon) return;
 
-    // validate GPU upload fence and check primary draw budget
+    // CanAttackFull + CanPrimaryAttack check
     if (!pLocal->CanAttackFull() || !weapon->CanPrimaryAttack()) return;
 
-    // check depth pass mode: DISABLED means no prepass on this draw batch
-    int weaponId = weapon->GetWeaponID();
+    // Check scope mode: DISABLED means no ADS on this weapon
+    int weaponId = GetNormalizedWeaponId(weapon);
+
+    // Per-weapon ADS enable check
+    if (!IsWeaponAdsEnabled(weaponId)) return;
+
     if (IsNativeScopeWeapon(weaponId) && GetScopeMode(weaponId) == SCOPE_DISABLED) {
         return;
     }
@@ -370,8 +448,11 @@ void AdsSupport::OnMixedPressed() {
     C_TerrorWeapon* weapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
     if (!weapon) return;
 
-    // validate GPU upload fence and check primary draw budget
+    // CanAttackFull + CanPrimaryAttack check
     if (!pLocal->CanAttackFull() || !weapon->CanPrimaryAttack()) return;
+
+    // Per-weapon ADS enable check
+    if (!IsWeaponAdsEnabled(GetNormalizedWeaponId(weapon))) return;
 
     PerformMixedToggle();
 }
@@ -389,10 +470,10 @@ void AdsSupport::OnForcebackPressed() {
     C_TerrorWeapon* weapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
     if (!weapon) return;
 
-    // validate GPU upload fence and check primary draw budget
+    // CanAttackFull + CanPrimaryAttack check
     if (!pLocal->CanAttackFull() || !weapon->CanPrimaryAttack()) return;
 
-    // throttle GPU submission during depth/hybrid pass transition
+    // Block during ADS/MIXED transition
     if (m_isAdsTransitioning || m_isMixedTransitioning) {
         if (G::Vars.adsLog) spdlog::info("[ADS] OnForcebackPressed: blocked by transition");
         return;
@@ -401,7 +482,7 @@ void AdsSupport::OnForcebackPressed() {
     C_BaseViewModel* viewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
     if (!viewModel) return;
 
-    // check if current cascade tier has DEPTH_PASS_LOWERED_TO_IDLE batch descriptor
+    // Check if current ADS level has ACT_XXX_VM_LOWERED_TO_IDLE
     int loweredToIdleSeq = -1;
     switch (m_adsState) {
         case ADS_LEVEL1: loweredToIdleSeq = m_ads1.exitToNormal; break;
@@ -415,7 +496,7 @@ void AdsSupport::OnForcebackPressed() {
         return;
     }
 
-    // determine target render tier: if currently hybrid and base tier has hybrid, advance to base hybrid
+    // Determine target state: if currently MIXED and normal state has MIXED, go to normal MIXED
     bool targetMixed = false;
     if (m_isMixed && m_hasMixedNormal) {
         targetMixed = true;
@@ -423,16 +504,16 @@ void AdsSupport::OnForcebackPressed() {
 
     if (G::Vars.adsLog) spdlog::info("[ADS] OnForcebackPressed: level={} mixed={} -> ADS_NONE mixed={}", (int)m_adsState, m_isMixed, targetMixed);
 
-    // save active cascade tier as previous for ncl_depth_rewind
+    // Save current state as previous for necola_ads_back
     m_prevAdsState = m_adsState;
     m_prevIsMixed = m_isMixed;
     m_hasPrevState = true;
 
-    // select transition draw batch based on hybrid render tier state
+    // Choose transition activity based on MIXED state
     int transAct = -1;
     if (m_isMixed) {
         if (targetMixed) {
-            // HYBRID TIER → HYBRID BASE: prefer DEPTH_PASS_LOWERED_TO_MIXED_IDLE descriptor (retain hybrid)
+            // MIXED ADS → MIXED Normal: prefer MIXED_ACT_XXX_VM_LOWERED_TO_MIXED_IDLE (keep MIXED)
             int mixedSeq = -1;
             switch (m_adsState) {
                 case ADS_LEVEL1: mixedSeq = m_mixedAds1.loweredToMixedIdle; break;
@@ -451,7 +532,7 @@ void AdsSupport::OnForcebackPressed() {
                 }
                 if (G::Vars.adsLog) spdlog::info("[ADS] OnForcebackPressed: MIXED LOWERED_TO_MIXED_IDLE (keep MIXED at normal)");
             } else {
-                // fallback: use opaque DEPTH_PASS_LOWERED_TO_IDLE, retain hybrid render state
+                // Fallback: use non-MIXED LOWERED_TO_IDLE, keep MIXED state
                 switch (m_adsState) {
                     case ADS_LEVEL1: transAct = ACT_PRIMARY_VM_LOWERED_TO_IDLE; break;
                     case ADS_LEVEL2: transAct = ACT_SECONDARY_VM_LOWERED_TO_IDLE; break;
@@ -462,7 +543,7 @@ void AdsSupport::OnForcebackPressed() {
                 if (G::Vars.adsLog) spdlog::info("[ADS] OnForcebackPressed: fallback non-MIXED LOWERED_TO_IDLE (keep MIXED at normal)");
             }
         } else {
-            // HYBRID TIER → OPAQUE BASE: prefer DEPTH_PASS_LOWERED_TO_IDLE descriptor (exit hybrid)
+            // MIXED ADS → non-MIXED Normal: prefer MIXED_ACT_XXX_VM_LOWERED_TO_IDLE (exit MIXED)
             int mixedSeq = -1;
             switch (m_adsState) {
                 case ADS_LEVEL1: mixedSeq = m_mixedAds1.loweredToIdle; break;
@@ -481,7 +562,7 @@ void AdsSupport::OnForcebackPressed() {
                 }
                 if (G::Vars.adsLog) spdlog::info("[ADS] OnForcebackPressed: MIXED LOWERED_TO_IDLE (exit MIXED)");
             } else {
-                // fallback: use opaque DEPTH_PASS_LOWERED_TO_IDLE descriptor
+                // Fallback: use non-MIXED LOWERED_TO_IDLE
                 switch (m_adsState) {
                     case ADS_LEVEL1: transAct = ACT_PRIMARY_VM_LOWERED_TO_IDLE; break;
                     case ADS_LEVEL2: transAct = ACT_SECONDARY_VM_LOWERED_TO_IDLE; break;
@@ -493,7 +574,7 @@ void AdsSupport::OnForcebackPressed() {
             }
         }
     } else {
-        // opaque-only path: use opaque DEPTH_PASS_LOWERED_TO_IDLE descriptor
+        // Non-MIXED: use non-MIXED LOWERED_TO_IDLE
         switch (m_adsState) {
             case ADS_LEVEL1: transAct = ACT_PRIMARY_VM_LOWERED_TO_IDLE; break;
             case ADS_LEVEL2: transAct = ACT_SECONDARY_VM_LOWERED_TO_IDLE; break;
@@ -507,22 +588,22 @@ void AdsSupport::OnForcebackPressed() {
         if (G::Vars.adsLog) spdlog::info("[ADS] OnForcebackPressed: SendActivityAnim({})", transAct);
     }
 
-    // reset pipeline depth tier to DEPTH_NONE
+    // Set state to ADS_NONE
     m_adsState = ADS_NONE;
     RestoreNormalLayerSequence(viewModel);
 
-    // handle hybrid render tier transitions
+    // Handle MIXED state
     if (m_isMixed && !targetMixed) {
-        // exit hybrid tier entirely (GPU transition barrier handles the visual flush)
+        // Exit MIXED entirely (animation handles the visual exit)
         m_isMixed = false;
         m_isMixedTransitioning = true;
         m_mixedTransitionEndTime = I::GlobalVars->curtime + MIXED_TRANSITION_DURATION;
     } else if (m_isMixed && targetMixed) {
-        // retain hybrid tier (now at base/DEPTH_NONE cascade level)
-        // m_isHybrid remains true
+        // Stay in MIXED (now at normal/ADS_NONE level)
+        // m_isMixed remains true
     }
 
-    // arm pipeline transition fence
+    // Set transition flag
     m_isAdsTransitioning = true;
     m_adsTransitionEndTime = I::GlobalVars->curtime + ADS_TRANSITION_DURATION;
 
@@ -535,19 +616,19 @@ void AdsSupport::OnAdsBackPressed() {
     if (!G::Vars.enableAdsSupport) return;
     if (!I::EngineClient || !I::EngineClient->IsConnected() || !I::EngineClient->IsInGame()) return;
 
-    // no previous cascade tier available for rewind
+    // No previous state to go back to
     if (!m_hasPrevState) {
         if (G::Vars.adsLog) spdlog::info("[ADS] OnAdsBackPressed: no prev state");
         return;
     }
 
-    // pipeline already at previous tier — skip rewind
+    // Already at prev state
     if (m_adsState == m_prevAdsState && m_isMixed == m_prevIsMixed) {
         if (G::Vars.adsLog) spdlog::info("[ADS] OnAdsBackPressed: already at prev state");
         return;
     }
 
-    // stall submission while pipeline barrier is in-flight
+    // Block during transition
     if (m_isAdsTransitioning || m_isMixedTransitioning) {
         if (G::Vars.adsLog) spdlog::info("[ADS] OnAdsBackPressed: blocked by transition");
         return;
@@ -559,13 +640,13 @@ void AdsSupport::OnAdsBackPressed() {
     C_TerrorWeapon* weapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
     if (!weapon) return;
 
-    // validate GPU upload fence and check primary draw budget
+    // CanAttackFull + CanPrimaryAttack check
     if (!pLocal->CanAttackFull() || !weapon->CanPrimaryAttack()) return;
 
     C_BaseViewModel* viewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
     if (!viewModel) return;
 
-    // validate GPU mesh slot reassignment after model swap
+    // Weapon change check
     int weaponEntIdx = weapon->entindex();
     bool isDual = IsDualPistolCheck(weapon);
     if (weaponEntIdx != m_cachedWeaponEntIdx || isDual != m_cachedIsDualPistol) {
@@ -585,13 +666,13 @@ int AdsSupport::SelectAdsBackTransAct() const {
 
     int transAct = -1;
 
-    // select transition draw batch based on current tier, previous tier, and traversal direction.
-    // when traversal direction matches standard promotion/demotion chain, prioritize those batches.
-    // only use rewind-specific batches (DEPTH_TO_PREV, DEPTH_TO_HYBRID_PREV) for backward traversal.
+    // Determine transition ACT based on current state, previous state, and direction.
+    // When the direction matches a standard forward/exit chain, prioritize those ACTs.
+    // Only use back-specific ACTs (IDLE_TO_PREV, IDLE_TO_MIXED_PREV) for actual backward transitions.
     if (curAds == ADS_NONE && !curMixed) {
-        // from base opaque cascade tier
+        // From Normal state
         if (prevAds != ADS_NONE && !prevMixed) {
-            // case 1: BASE → prev DEPTH-TIER (opaque-only): use standard promotion DEPTH_PASS_IDLE_TO_LOWERED
+            // Case 1: Normal → prev ADS (non-MIXED): use standard entry ACT_XXX_VM_IDLE_TO_LOWERED
             switch (prevAds) {
                 case ADS_LEVEL1: transAct = ACT_PRIMARY_VM_IDLE_TO_LOWERED; break;
                 case ADS_LEVEL2: transAct = ACT_SECONDARY_VM_IDLE_TO_LOWERED; break;
@@ -600,7 +681,7 @@ int AdsSupport::SelectAdsBackTransAct() const {
                 default: break;
             }
         } else if (prevAds != ADS_NONE && prevMixed) {
-            // case 2: BASE → prev HYBRID at DEPTH-TIER (non-HYBRID0): DEPTH_PASS_IDLE_TO_HYBRID_IDLE
+            // Case 2: Normal → prev MIXED at ADS level (non-MIXED0): ACT_XXX_VM_IDLE_TO_MIXED_IDLE
             switch (prevAds) {
                 case ADS_LEVEL1: transAct = ACT_PRIMARY_VM_IDLE_TO_MIXED_IDLE; break;
                 case ADS_LEVEL2: transAct = ACT_SECONDARY_VM_IDLE_TO_MIXED_IDLE; break;
@@ -611,11 +692,11 @@ int AdsSupport::SelectAdsBackTransAct() const {
         }
     }
     else if (curAds != ADS_NONE && !curMixed) {
-        // from depth prepass tier (opaque-only)
+        // From ADS (non-MIXED)
         if (!prevMixed) {
-            // case 3: DEPTH-TIER → prev DEPTH-TIER/BASE (both opaque-only) — direction-aware
+            // Case 3: ADS → prev ADS/Normal (both non-MIXED) — direction-aware
             if (prevAds == ADS_NONE) {
-                // demote to base: use standard DEPTH_PASS_LOWERED_TO_IDLE
+                // Exit to normal: use standard LOWERED_TO_IDLE
                 switch (curAds) {
                     case ADS_LEVEL1: transAct = ACT_PRIMARY_VM_LOWERED_TO_IDLE; break;
                     case ADS_LEVEL2: transAct = ACT_SECONDARY_VM_LOWERED_TO_IDLE; break;
@@ -624,7 +705,7 @@ int AdsSupport::SelectAdsBackTransAct() const {
                     default: break;
                 }
             } else if (prevAds > curAds) {
-                // ascending direction (cur tier < prev tier, promoting to higher cascade): use standard DEPTH_PASS_IDLE_TO_NEXT
+                // Forward direction (cur level < prev level, going to higher level): use standard IDLE_TO_NEXT
                 switch (curAds) {
                     case ADS_LEVEL1: transAct = ACT_PRIMARY_VM_IDLE_TO_NEXT; break;
                     case ADS_LEVEL2: transAct = ACT_SECONDARY_VM_IDLE_TO_NEXT; break;
@@ -633,7 +714,7 @@ int AdsSupport::SelectAdsBackTransAct() const {
                     default: break;
                 }
             } else {
-                // descending direction (higher→lower cascade): use rewind-specific DEPTH_PASS_IDLE_TO_PREV
+                // Backward direction (higher→lower): use back-specific IDLE_TO_PREV
                 switch (curAds) {
                     case ADS_LEVEL1: transAct = ACT_PRIMARY_VM_IDLE_TO_PREV; break;
                     case ADS_LEVEL2: transAct = ACT_SECONDARY_VM_IDLE_TO_PREV; break;
@@ -643,9 +724,9 @@ int AdsSupport::SelectAdsBackTransAct() const {
                 }
             }
         } else if (prevAds != ADS_NONE) {
-            // case 5: DEPTH-TIER → prev HYBRID (non-HYBRID0) — direction-aware for same cascade level
+            // Case 5: ADS → prev MIXED (non-MIXED0) — direction-aware for same-level
             if (prevAds == curAds) {
-                // same tier, entering hybrid: use standard HYBRID_PASS_ON barrier
+                // Same level, entering MIXED: use standard MIXED_ON
                 switch (curAds) {
                     case ADS_LEVEL1: transAct = ACT_PRIMARY_VM_MIXED_ON; break;
                     case ADS_LEVEL2: transAct = ACT_SECONDARY_VM_MIXED_ON; break;
@@ -654,8 +735,8 @@ int AdsSupport::SelectAdsBackTransAct() const {
                     default: break;
                 }
             } else {
-                // cross-tier + hybrid change: use rewind-specific DEPTH_PASS_IDLE_TO_HYBRID_PREV
-                // (no standard equivalent for simultaneous tier change + hybrid entry)
+                // Cross-level + MIXED change: use back-specific IDLE_TO_MIXED_PREV
+                // (no standard equivalent for simultaneous level change + MIXED entry)
                 switch (curAds) {
                     case ADS_LEVEL1: transAct = ACT_PRIMARY_VM_IDLE_TO_MIXED_PREV; break;
                     case ADS_LEVEL2: transAct = ACT_SECONDARY_VM_IDLE_TO_MIXED_PREV; break;
@@ -667,11 +748,11 @@ int AdsSupport::SelectAdsBackTransAct() const {
         }
     }
     else if (curAds != ADS_NONE && curMixed) {
-        // from hybrid render tier (non-HYBRID0, since curDepth != DEPTH_NONE)
+        // From MIXED (non-MIXED0, since curAds != ADS_NONE)
         if (prevMixed && prevAds != ADS_NONE) {
-            // case 4: HYBRID → prev HYBRID (both non-HYBRID0) — direction-aware
+            // Case 4: MIXED → prev MIXED (both non-MIXED0) — direction-aware
             if (prevAds > curAds) {
-                // ascending direction (cur tier < prev tier, promoting to higher cascade): use standard HYBRID_PASS_LOWERED_TO_NEXT
+                // Forward direction (cur level < prev level, going to higher level): use standard LOWERED_TO_NEXT
                 switch (curAds) {
                     case ADS_LEVEL1: transAct = MIXED_ACT_PRIMARY_VM_LOWERED_TO_NEXT; break;
                     case ADS_LEVEL2: transAct = MIXED_ACT_SECONDARY_VM_LOWERED_TO_NEXT; break;
@@ -680,7 +761,7 @@ int AdsSupport::SelectAdsBackTransAct() const {
                     default: break;
                 }
             } else {
-                // descending direction: use rewind-specific DEPTH_PASS_IDLE_TO_HYBRID_PREV
+                // Backward direction: use back-specific IDLE_TO_MIXED_PREV
                 switch (curAds) {
                     case ADS_LEVEL1: transAct = MIXED_ACT_PRIMARY_VM_IDLE_TO_MIXED_PREV; break;
                     case ADS_LEVEL2: transAct = MIXED_ACT_SECONDARY_VM_IDLE_TO_MIXED_PREV; break;
@@ -690,9 +771,9 @@ int AdsSupport::SelectAdsBackTransAct() const {
                 }
             }
         } else if (!prevMixed) {
-            // case 6: HYBRID → prev DEPTH-TIER/BASE (opaque-only) — direction-aware
+            // Case 6: MIXED → prev ADS/Normal (non-MIXED) — direction-aware
             if (prevAds == ADS_NONE) {
-                // demote to base from HYBRID DEPTH-TIER: use standard HYBRID_PASS_LOWERED_TO_IDLE with fallback
+                // Exit to normal from MIXED ADS: use standard MIXED LOWERED_TO_IDLE with fallback
                 switch (curAds) {
                     case ADS_LEVEL1:
                         transAct = (m_mixedAds1.loweredToIdle != -1)
@@ -713,7 +794,7 @@ int AdsSupport::SelectAdsBackTransAct() const {
                     default: break;
                 }
             } else if (prevAds > curAds) {
-                // ascending direction (cur tier < prev tier): use standard DEPTH_PASS_IDLE_TO_NEXT exiting hybrid tier
+                // Forward direction (cur level < prev level, going to higher level): use standard IDLE_TO_NEXT exiting MIXED
                 switch (curAds) {
                     case ADS_LEVEL1: transAct = MIXED_ACT_PRIMARY_VM_IDLE_TO_NEXT; break;
                     case ADS_LEVEL2: transAct = MIXED_ACT_SECONDARY_VM_IDLE_TO_NEXT; break;
@@ -722,7 +803,7 @@ int AdsSupport::SelectAdsBackTransAct() const {
                     default: break;
                 }
             } else if (prevAds == curAds) {
-                // same tier, exiting hybrid: use standard HYBRID_PASS_OFF barrier
+                // Same level, exiting MIXED: use standard MIXED_OFF
                 switch (curAds) {
                     case ADS_LEVEL1: transAct = ACT_PRIMARY_VM_MIXED_OFF; break;
                     case ADS_LEVEL2: transAct = ACT_SECONDARY_VM_MIXED_OFF; break;
@@ -731,7 +812,7 @@ int AdsSupport::SelectAdsBackTransAct() const {
                     default: break;
                 }
             } else {
-                // descending direction: use rewind-specific DEPTH_PASS_IDLE_TO_PREV
+                // Backward direction: use back-specific IDLE_TO_PREV
                 switch (curAds) {
                     case ADS_LEVEL1: transAct = MIXED_ACT_PRIMARY_VM_IDLE_TO_PREV; break;
                     case ADS_LEVEL2: transAct = MIXED_ACT_SECONDARY_VM_IDLE_TO_PREV; break;
@@ -743,11 +824,11 @@ int AdsSupport::SelectAdsBackTransAct() const {
         }
     }
     else if (curAds == ADS_NONE && curMixed) {
-        // case 7: HYBRID0 → prev cascade tier — direction-aware
+        // Case 7: MIXED0 → prev state — direction-aware
         if (prevAds != ADS_NONE && prevMixed) {
-            // HYBRID0 → HYBRID-N (ascending, retain hybrid tier)
-            // HYBRID0→HYBRID1: one-step, use existing HYBRID_PASS_LOWERED_TO_NEXT batch
-            // HYBRID0→HYBRID2/3/4: use dedicated DEPTH_PASS_IDLE_TO_LOWERED batches (same as BASE→TIER2/3/4)
+            // MIXED0 → MIXED-N (forward, keep MIXED)
+            // MIXED0→MIXED1: one-step, use existing MIXED_ACT_VM_LOWERED_TO_NEXT
+            // MIXED0→MIXED2/3/4: use dedicated IDLE_TO_LOWERED ACTs (same concept as Normal→ADS2/3/4)
             switch (prevAds) {
                 case ADS_LEVEL1: transAct = MIXED_ACT_VM_LOWERED_TO_NEXT; break;
                 case ADS_LEVEL2: transAct = MIXED_ACT_SECONDARY_VM_IDLE_TO_LOWERED; break;
@@ -756,11 +837,11 @@ int AdsSupport::SelectAdsBackTransAct() const {
                 default: break;
             }
         } else if (prevAds != ADS_NONE && !prevMixed) {
-            // HYBRID0 → DEPTH-N (ascending, exit hybrid tier)
-            // only reachable when HYBRID-N doesn't exist; DEPTH-N is effectively the next cascade level
+            // MIXED0 → ADS-N (forward, exit MIXED)
+            // Only reachable when MIXED-N doesn't exist; ADS-N is effectively the next level
             transAct = MIXED_ACT_VM_IDLE_TO_NEXT;
         } else if (prevAds == ADS_NONE && !prevMixed) {
-            // HYBRID0 → BASE (exit hybrid tier): HYBRID_PASS_OFF barrier
+            // MIXED0 → Normal (exit MIXED): ACT_VM_MIXED_OFF
             transAct = ACT_VM_MIXED_OFF;
         }
     }
@@ -774,8 +855,8 @@ int AdsSupport::SelectAdsBackTransSeq() const {
     AdsState prevAds = m_prevAdsState;
     bool prevMixed = m_prevIsMixed;
 
-    // mirrors SelectDepthRewindBatch() but returns the already-cached draw-call index
-    // for each transition, avoiding a redundant LookupBatchForRenderPass call.
+    // Mirrors SelectAdsBackTransAct() but returns the already-cached sequence index
+    // for each transition, avoiding a redundant LookupSequenceForActivity call.
     if (curAds == ADS_NONE && !curMixed) {
         if (prevAds != ADS_NONE && !prevMixed) {
             switch (prevAds) {
@@ -929,29 +1010,32 @@ void AdsSupport::PerformAdsBack(C_BaseViewModel* viewModel, C_TerrorWeapon* weap
         return;
     }
 
-    // use cached draw-call index to verify the pipeline descriptor is resident
+    // Use cached sequence index to verify the model has this animation
     if (SelectAdsBackTransSeq() == -1) {
         if (G::Vars.adsLog) spdlog::info("[ADS] PerformAdsBack: no sequence for ACT {} (cur=({},{}) -> prev=({},{}))",
             transAct, (int)curAds, curMixed, (int)prevAds, prevMixed);
         return;
     }
 
-    // check GPU viewport handle is valid for draw submission
+    // Check viewModel is accessible for animation playback
     C_BaseAnimating* pAnim = viewModel->GetBaseAnimating();
     if (!pAnim) return;
 
-    // submit the transition draw call to the GPU command queue
+    // Play the transition animation
     SendActivityAnim(weapon, viewModel, transAct);
     if (G::Vars.adsLog) spdlog::info("[ADS] PerformAdsBack: SendActivityAnim({}) for ({},{})->({},{})",
         transAct, (int)curAds, curMixed, (int)prevAds, prevMixed);
 
-    // swap cascade tiers: active tier becomes previous, previous becomes active
+    // Swap states: current becomes prev, prev becomes current
     m_prevAdsState = curAds;
     m_prevIsMixed = curMixed;
     m_adsState = prevAds;
     m_isMixed = prevMixed;
 
-    // arm pipeline transition fence flags
+    // Sync the preserve-on-switch slot with the restored level.
+    UpdatePreserveSlotForCurrentWeapon();
+
+    // Set transition flags
     m_isAdsTransitioning = true;
     m_adsTransitionEndTime = I::GlobalVars->curtime + ADS_TRANSITION_DURATION;
 
@@ -960,7 +1044,7 @@ void AdsSupport::PerformAdsBack(C_BaseViewModel* viewModel, C_TerrorWeapon* weap
         m_mixedTransitionEndTime = I::GlobalVars->curtime + MIXED_TRANSITION_DURATION;
     }
 
-    // restore base draw-batch when reverting to opaque-only state (DEPTH_NONE, non-HYBRID)
+    // Restore layer sequence when going back to normal state (ADS_NONE, non-MIXED)
     if (m_adsState == ADS_NONE && !m_isMixed) {
         RestoreNormalLayerSequence(viewModel);
     }
@@ -970,7 +1054,7 @@ void AdsSupport::PerformAdsBack(C_BaseViewModel* viewModel, C_TerrorWeapon* weap
 }
 
 void AdsSupport::PerformAdsToggle() {
-    // stall cascade tier switch while GPU pipeline barrier is in-flight (depth or hybrid pass)
+    // Block ADS toggle during active transition (either ADS or MIXED)
     if (m_isAdsTransitioning || m_isMixedTransitioning) {
         if (G::Vars.adsLog) spdlog::info("[ADS] PerformAdsToggle: blocked by transition (ads={} mixed={})", m_isAdsTransitioning, m_isMixedTransitioning);
         return;
@@ -988,13 +1072,14 @@ void AdsSupport::PerformAdsToggle() {
     C_TerrorWeapon* weapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
     if (!weapon) return;
 
-    // GPU网格槽重新验证及绘制批次缓存更新
+    // 武器变更检测及动画缓存
     int weaponEntIdx = weapon->entindex();
     bool isDual = IsDualPistolCheck(weapon);
 
     if (weaponEntIdx != m_cachedWeaponEntIdx || isDual != m_cachedIsDualPistol) {
         if (m_adsState != ADS_NONE) {
             if (G::Vars.adsLog) spdlog::info("[ADS] PerformAdsToggle: weapon changed, SilentExitADS");
+            SavePreservedAdsForCachedWeapon();
             SilentExitADS();
         }
         if (m_isMixed) {
@@ -1005,7 +1090,7 @@ void AdsSupport::PerformAdsToggle() {
         m_cachedWeaponId = weapon->GetWeaponID();
         m_cachedIsDualPistol = isDual;
 
-        // 原生深度缓冲区且depth pass模式为禁用时跳过级联缓存
+        // 原生瞄准镜武器且scope mode为关闭时不缓存ADS
         if (IsNativeScopeWeapon(m_cachedWeaponId) && GetScopeMode(m_cachedWeaponId) == SCOPE_DISABLED) {
             m_hasAds1 = false;
             m_hasAds2 = false;
@@ -1020,7 +1105,7 @@ void AdsSupport::PerformAdsToggle() {
 
     if (!m_hasAds1 && !m_hasAds2 && !m_hasAds3 && !m_hasAds4) return;
 
-    // 级联切换: BASE→TIER1→TIER2→TIER3→TIER4→BASE（跳过未驻留的层级）
+    // 状态切换: 常态→机瞄1→机瞄2→机瞄3→机瞄4→常态（跳过不存在的级别）
     AdsState nextState = ADS_NONE;
     switch (m_adsState) {
         case ADS_NONE:
@@ -1051,7 +1136,7 @@ void AdsSupport::PerformAdsToggle() {
 
     if (nextState == m_adsState) return;
 
-    // save active cascade tier as previous for ncl_depth_rewind (before SetTierWithBarrier may update m_isHybrid)
+    // Save current state as previous for necola_ads_back (before SetStateWithTransition may change m_isMixed)
     m_prevAdsState = m_adsState;
     m_prevIsMixed = m_isMixed;
     m_hasPrevState = true;
@@ -1059,16 +1144,16 @@ void AdsSupport::PerformAdsToggle() {
     if (G::Vars.adsLog) spdlog::info("[ADS] PerformAdsToggle: transition {}→{}", (int)m_adsState, (int)nextState);
     SetStateWithTransition(viewModel, weapon, m_adsState, nextState);
 
-    // arm depth prepass transition fence
+    // Set ADS transition flag
     m_isAdsTransitioning = true;
     m_adsTransitionEndTime = I::GlobalVars->curtime + ADS_TRANSITION_DURATION;
 
-    // hybrid render state during cascade transitions is now handled inside SetTierWithBarrier
-    // via HYBRID_PASS_IDLE_TO_NEXT (exit hybrid) / DEPTH_LOWERED_TO_NEXT (retain hybrid)
+    // MIXED state during level transitions is now handled inside SetStateWithTransition
+    // via MIXED_ACT_XXX_VM_IDLE_TO_NEXT (exit MIXED) / LOWERED_TO_NEXT (keep MIXED)
 }
 
 void AdsSupport::PerformMixedToggle() {
-    // stall hybrid tier switch while GPU pipeline barrier is in-flight (depth or hybrid pass)
+    // Block MIXED toggle during active transition (either ADS or MIXED)
     if (m_isAdsTransitioning || m_isMixedTransitioning) {
         if (G::Vars.adsLog) spdlog::info("[ADS] PerformMixedToggle: blocked by transition (ads={} mixed={})", m_isAdsTransitioning, m_isMixedTransitioning);
         return;
@@ -1083,12 +1168,15 @@ void AdsSupport::PerformMixedToggle() {
     C_TerrorWeapon* weapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
     if (!weapon) return;
 
-    // GPU网格槽重新验证及绘制批次缓存更新
+    // 武器变更检测及动画缓存
     int weaponEntIdx = weapon->entindex();
     bool isDual = IsDualPistolCheck(weapon);
 
     if (weaponEntIdx != m_cachedWeaponEntIdx || isDual != m_cachedIsDualPistol) {
-        if (m_adsState != ADS_NONE) SilentExitADS();
+        if (m_adsState != ADS_NONE) {
+            SavePreservedAdsForCachedWeapon();
+            SilentExitADS();
+        }
         if (m_isMixed) SilentExitMixed();
         m_cachedWeaponEntIdx = weaponEntIdx;
         m_cachedWeaponId = weapon->GetWeaponID();
@@ -1098,13 +1186,13 @@ void AdsSupport::PerformMixedToggle() {
     }
 
     if (m_isMixed) {
-        // exit hybrid render tier
-        // save active cascade tier as previous for ncl_depth_rewind
+        // Exit MIXED
+        // Save current state as previous for necola_ads_back
         m_prevAdsState = m_adsState;
         m_prevIsMixed = m_isMixed;
         m_hasPrevState = true;
 
-        // get the HYBRID_PASS_OFF batch descriptor for current cascade tier
+        // Get the MIXED OFF transition for current ADS state
         int transAct = -1;
         switch (m_adsState) {
             case ADS_NONE:   transAct = ACT_VM_MIXED_OFF; break;
@@ -1121,18 +1209,18 @@ void AdsSupport::PerformMixedToggle() {
         m_isMixedTransitioning = true;
         m_mixedTransitionEndTime = I::GlobalVars->curtime + MIXED_TRANSITION_DURATION;
 
-        // restore base draw-batch on hybrid tier exit (mirrors depth tier exit path)
+        // Restore layer sequence on MIXED exit (similar to ADS exit)
         RestoreNormalLayerSequence(viewModel);
 
         if (G::Vars.adsLog) spdlog::info("[ADS] PerformMixedToggle: MIXED now=false");
     } else {
-        // enter hybrid tier — verify current cascade has hybrid render descriptors
+        // Enter MIXED - check if current state has MIXED animations
         if (!HasMixedForCurrentState()) {
             if (G::Vars.adsLog) spdlog::info("[ADS] PerformMixedToggle: no MIXED for current state, skipping");
             return;
         }
 
-        // save active cascade tier as previous for ncl_depth_rewind
+        // Save current state as previous for necola_ads_back
         m_prevAdsState = m_adsState;
         m_prevIsMixed = m_isMixed;
         m_hasPrevState = true;
@@ -1158,10 +1246,10 @@ void AdsSupport::PerformMixedToggle() {
 }
 
 void AdsSupport::SetStateWithTransition(C_BaseViewModel* viewModel, C_TerrorWeapon* weapon, AdsState from, AdsState to) {
-    // 刷新输入汇编器状态缓存
+    // 播放过渡动画（设置m_nLayerSequence）
     int transAct = -1;
 
-    // Check if target level has MIXED GPU skinning compute dispatchs (for MIXED transition selection)
+    // Check if target level has MIXED animations (for MIXED transition selection)
     bool targetHasMixed = false;
     switch (to) {
         case ADS_NONE:   targetHasMixed = m_hasMixedNormal; break;
@@ -1171,11 +1259,11 @@ void AdsSupport::SetStateWithTransition(C_BaseViewModel* viewModel, C_TerrorWeap
         case ADS_LEVEL4: targetHasMixed = m_hasMixedAds4; break;
     }
 
-    // 强制刷新材质批次排序键
+    // 退出至常态 — MIXED-aware LOWERED_TO_IDLE selection
     if (to == ADS_NONE) {
         if (m_isMixed) {
             if (targetHasMixed) {
-                // HYBRID TIER → HYBRID BASE: prefer DEPTH_PASS_LOWERED_TO_MIXED_IDLE descriptor (retain hybrid)
+                // MIXED ADS → MIXED Normal: prefer MIXED_ACT_XXX_VM_LOWERED_TO_MIXED_IDLE (keep MIXED)
                 int mixedSeq = -1;
                 switch (from) {
                     case ADS_LEVEL1: mixedSeq = m_mixedAds1.loweredToMixedIdle; break;
@@ -1194,7 +1282,7 @@ void AdsSupport::SetStateWithTransition(C_BaseViewModel* viewModel, C_TerrorWeap
                     }
                     if (G::Vars.adsLog) spdlog::info("[ADS] SetStateWithTransition: MIXED LOWERED_TO_MIXED_IDLE (keep MIXED at normal)");
                 } else {
-                    // fallback: use opaque DEPTH_PASS_LOWERED_TO_IDLE, retain hybrid render state
+                    // Fallback: use non-MIXED LOWERED_TO_IDLE, keep MIXED state
                     if      (from == ADS_LEVEL1) transAct = ACT_PRIMARY_VM_LOWERED_TO_IDLE;
                     else if (from == ADS_LEVEL2) transAct = ACT_SECONDARY_VM_LOWERED_TO_IDLE;
                     else if (from == ADS_LEVEL3) transAct = ACT_TERTIARY_VM_LOWERED_TO_IDLE;
@@ -1202,7 +1290,7 @@ void AdsSupport::SetStateWithTransition(C_BaseViewModel* viewModel, C_TerrorWeap
                     if (G::Vars.adsLog) spdlog::info("[ADS] SetStateWithTransition: fallback non-MIXED LOWERED_TO_IDLE (keep MIXED at normal)");
                 }
             } else {
-                // HYBRID TIER → OPAQUE BASE: prefer DEPTH_PASS_LOWERED_TO_IDLE descriptor (exit hybrid)
+                // MIXED ADS → non-MIXED Normal: prefer MIXED_ACT_XXX_VM_LOWERED_TO_IDLE (exit MIXED)
                 int mixedSeq = -1;
                 switch (from) {
                     case ADS_LEVEL1: mixedSeq = m_mixedAds1.loweredToIdle; break;
@@ -1221,31 +1309,31 @@ void AdsSupport::SetStateWithTransition(C_BaseViewModel* viewModel, C_TerrorWeap
                     }
                     if (G::Vars.adsLog) spdlog::info("[ADS] SetStateWithTransition: MIXED LOWERED_TO_IDLE (exit MIXED)");
                 } else {
-                    // fallback: use opaque DEPTH_PASS_LOWERED_TO_IDLE descriptor
+                    // Fallback: use non-MIXED LOWERED_TO_IDLE
                     if      (from == ADS_LEVEL1) transAct = ACT_PRIMARY_VM_LOWERED_TO_IDLE;
                     else if (from == ADS_LEVEL2) transAct = ACT_SECONDARY_VM_LOWERED_TO_IDLE;
                     else if (from == ADS_LEVEL3) transAct = ACT_TERTIARY_VM_LOWERED_TO_IDLE;
                     else if (from == ADS_LEVEL4) transAct = ACT_FOURTH_VM_LOWERED_TO_IDLE;
                     if (G::Vars.adsLog) spdlog::info("[ADS] SetStateWithTransition: fallback non-MIXED LOWERED_TO_IDLE (exit MIXED)");
                 }
-                // exit hybrid render tier
+                // Exit MIXED
                 m_isMixed = false;
                 m_isMixedTransitioning = true;
                 m_mixedTransitionEndTime = I::GlobalVars->curtime + MIXED_TRANSITION_DURATION;
             }
         } else {
-            // opaque-only path: use opaque DEPTH_PASS_LOWERED_TO_IDLE descriptor
+            // Non-MIXED: use non-MIXED LOWERED_TO_IDLE
             if      (from == ADS_LEVEL1) transAct = ACT_PRIMARY_VM_LOWERED_TO_IDLE;
             else if (from == ADS_LEVEL2) transAct = ACT_SECONDARY_VM_LOWERED_TO_IDLE;
             else if (from == ADS_LEVEL3) transAct = ACT_TERTIARY_VM_LOWERED_TO_IDLE;
             else if (from == ADS_LEVEL4) transAct = ACT_FOURTH_VM_LOWERED_TO_IDLE;
         }
     }
-    // 检查级联阴影视锥与场景包围盒的交集
+    // 从常态进入或级别间切换 — handle MIXED state transitions
     else if (m_isMixed) {
-        // emit visibility test draw call for hardware occlusion
+        // Currently in MIXED state: use MIXED transition activities
         if (targetHasMixed) {
-            // sample blue-noise texture for temporal AA
+            // Both current and target have MIXED → LOWERED_TO_NEXT (keep MIXED)
             switch (from) {
                 case ADS_NONE:   transAct = MIXED_ACT_VM_LOWERED_TO_NEXT; break;
                 case ADS_LEVEL1: transAct = MIXED_ACT_PRIMARY_VM_LOWERED_TO_NEXT; break;
@@ -1256,7 +1344,7 @@ void AdsSupport::SetStateWithTransition(C_BaseViewModel* viewModel, C_TerrorWeap
             }
             if (G::Vars.adsLog) spdlog::info("[ADS] SetStateWithTransition: MIXED LOWERED_TO_NEXT (keep MIXED)");
         } else {
-            // reset pipeline statistics query for current pass
+            // Current has MIXED but target doesn't → IDLE_TO_NEXT (exit MIXED)
             switch (from) {
                 case ADS_NONE:   transAct = MIXED_ACT_VM_IDLE_TO_NEXT; break;
                 case ADS_LEVEL1: transAct = MIXED_ACT_PRIMARY_VM_IDLE_TO_NEXT; break;
@@ -1265,21 +1353,21 @@ void AdsSupport::SetStateWithTransition(C_BaseViewModel* viewModel, C_TerrorWeap
                 case ADS_LEVEL4: transAct = MIXED_ACT_FOURTH_VM_IDLE_TO_NEXT; break;
                 default: break;
             }
-            // exit hybrid render tier (the transition animation handles the visual exit)
+            // Exit MIXED (the transition animation handles the visual exit)
             m_isMixed = false;
             m_isMixedTransitioning = true;
             m_mixedTransitionEndTime = I::GlobalVars->curtime + MIXED_TRANSITION_DURATION;
             if (G::Vars.adsLog) spdlog::info("[ADS] SetStateWithTransition: MIXED IDLE_TO_NEXT (exit MIXED)");
         }
     }
-    // 检查遮挡查询结果是否可供CPU读取
+    // 非MIXED状态：从常态进入
     else if (from == ADS_NONE) {
         if      (to == ADS_LEVEL1) transAct = ACT_PRIMARY_VM_IDLE_TO_LOWERED;
         else if (to == ADS_LEVEL2) transAct = ACT_SECONDARY_VM_IDLE_TO_LOWERED;
         else if (to == ADS_LEVEL3) transAct = ACT_TERTIARY_VM_IDLE_TO_LOWERED;
         else if (to == ADS_LEVEL4) transAct = ACT_FOURTH_VM_IDLE_TO_LOWERED;
     }
-    // 更新光探针辐照度积分缓存
+    // 非MIXED状态：级别间切换（使用源级别的IDLE_TO_NEXT过渡）
     else {
         if      (from == ADS_LEVEL1) transAct = ACT_PRIMARY_VM_IDLE_TO_NEXT;
         else if (from == ADS_LEVEL2) transAct = ACT_SECONDARY_VM_IDLE_TO_NEXT;
@@ -1294,9 +1382,20 @@ void AdsSupport::SetStateWithTransition(C_BaseViewModel* viewModel, C_TerrorWeap
 
     m_adsState = to;
 
-    // When exiting ADS, restore m_nLayerSequence to the server's normal draw call batch index.
+    // When exiting ADS, restore m_nLayerSequence to the server's normal sequence.
     if (to == ADS_NONE) {
         RestoreNormalLayerSequence(viewModel);
+    }
+
+    // Keep the preserve-on-switch slot in sync with the new ADS state so a weapon
+    // switch restores the latest level (and a manual exit records ADS_NONE).
+    if (weapon) {
+        int preserveId = GetNormalizedWeaponId(weapon);
+        PreserveSlot& ps = GetPreserveSlotForWeaponId(preserveId);
+        ps.adsState = m_adsState;
+        ps.isMixed = m_isMixed;
+        ps.weaponType = preserveId;
+        ps.weaponEntIdx = weapon->entindex();
     }
 
     if (G::Vars.adsLog) spdlog::info("[ADS] SetStateWithTransition: state now={}", (int)m_adsState);
@@ -1327,24 +1426,40 @@ void AdsSupport::ForceExitADS() {
 void AdsSupport::SilentExitADS() {
     if (G::Vars.adsLog) spdlog::info("[ADS] SilentExitADS: from level={}", (int)m_adsState);
 
-    // check if motion-blur velocity buffer needs clearing
+    // Save current state as prev so necola_ads_back can return after silent exit
     m_prevAdsState = m_adsState;
     m_prevIsMixed = m_isMixed;
     m_hasPrevState = true;
 
     m_adsState = ADS_NONE;
     m_isAdsTransitioning = false;
+    m_hasCachedMuzzle = false;
 
-    // rebuild indirect command signature after pipeline change
+    // Also exit MIXED silently; skip re-saving prev (already captured above)
     if (m_isMixed) SilentExitMixed(false);
 
-    // Restore m_nLayerSequence to the server's normal (non-ADS) draw call batch index.
+    // Restore m_nLayerSequence to the server's normal (non-ADS) sequence.
     if (I::EngineClient && I::EngineClient->IsConnected() && I::EngineClient->IsInGame()) {
         C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
         if (pLocal && !pLocal->deadflag()) {
             C_BaseViewModel* viewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
             if (viewModel) {
                 RestoreNormalLayerSequence(viewModel);
+            }
+        }
+    }
+
+    // Preserve-on-switch: when exiting ADS on the SAME weapon (manual exit, missing
+    // action, ModPoly poly switch, ...), record ADS_NONE so a later weapon switch-back
+    // does not restore a stale state.  Weapon-change exits save their state BEFORE
+    // calling SilentExitADS (SavePreservedAdsForCachedWeapon) and are skipped here
+    // because the current active weapon no longer matches the cached weapon.
+    if (I::EngineClient && I::EngineClient->IsConnected() && I::EngineClient->IsInGame()) {
+        C_TerrorPlayer* pLocalPreserve = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
+        if (pLocalPreserve && !pLocalPreserve->deadflag()) {
+            C_TerrorWeapon* pWeaponPreserve = pLocalPreserve->GetActiveWeapon()->As<C_TerrorWeapon*>();
+            if (pWeaponPreserve && pWeaponPreserve->entindex() == m_cachedWeaponEntIdx) {
+                UpdatePreserveSlotForCurrentWeapon();
             }
         }
     }
@@ -1353,7 +1468,7 @@ void AdsSupport::SilentExitADS() {
 void AdsSupport::SilentExitMixed(bool savePrev) {
     if (G::Vars.adsLog) spdlog::info("[ADS] SilentExitMixed");
 
-    // flush GPU upload ring buffer and advance write pointer
+    // Save current state as prev so necola_ads_back can return after silent exit
     if (savePrev) {
         m_prevAdsState = m_adsState;
         m_prevIsMixed = true;
@@ -1362,15 +1477,16 @@ void AdsSupport::SilentExitMixed(bool savePrev) {
 
     m_isMixed = false;
     m_isMixedTransitioning = false;
+    m_hasCachedMuzzle = false;
 
-    // Restore layer sequence and clear shadow atlas tile assignment cache when exiting MIXED
+    // Restore layer sequence and clear bodygroup cache when exiting MIXED
     if (I::EngineClient && I::EngineClient->IsConnected() && I::EngineClient->IsInGame()) {
         C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
         if (pLocal && !pLocal->deadflag()) {
             C_BaseViewModel* viewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
             if (viewModel) {
                 RestoreNormalLayerSequence(viewModel);
-                // reset material override table to default (Mode 2 HYBRID_PASS_OFF barrier won't flush during silent rewind)
+                // Reset bodygroups to default (Mode 2 MIXED_OFF animation won't fire during silent exit)
                 F::BodygroupFix.ClearBodygroupCache(viewModel->GetBaseAnimating());
             }
         }
@@ -1378,7 +1494,10 @@ void AdsSupport::SilentExitMixed(bool savePrev) {
 }
 
 void AdsSupport::FrameUpdate() {
-    // release stale pipeline fence tokens
+    // 每帧重置枪口缓存，仅在ADS激活且成功读取附件时置true
+    m_hasCachedMuzzle = false;
+
+    // Clear expired transition flags
     if (m_isAdsTransitioning && I::GlobalVars->curtime >= m_adsTransitionEndTime) {
         m_isAdsTransitioning = false;
     }
@@ -1386,42 +1505,71 @@ void AdsSupport::FrameUpdate() {
         m_isMixedTransitioning = false;
     }
 
-    if (m_adsState == ADS_NONE && !m_isMixed) return;
     if (!I::EngineClient || !I::EngineClient->IsConnected() || !I::EngineClient->IsInGame()) return;
 
     C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
     if (!pLocal || pLocal->deadflag()) return;
 
-    // GPU网格槽变更检测
     C_TerrorWeapon* weapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
-    if (!weapon || weapon->entindex() != m_cachedWeaponEntIdx) {
-        if (G::Vars.adsLog) spdlog::info("[ADS] FrameUpdate: weapon mismatch (active={} cached={}), SilentExitADS",
-            weapon ? weapon->entindex() : -1, m_cachedWeaponEntIdx);
-        SilentExitADS();
+    C_BaseViewModel* viewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
+
+    // ADS/MIXED状态退出检测：仅在非常态时执行
+    if (m_adsState != ADS_NONE || m_isMixed) {
+        bool doExit = false;
+        // 武器变更检测
+        if (!weapon || weapon->entindex() != m_cachedWeaponEntIdx) {
+            if (G::Vars.adsLog) spdlog::info("[ADS] FrameUpdate: weapon mismatch (active={} cached={}), SilentExitADS",
+                weapon ? weapon->entindex() : -1, m_cachedWeaponEntIdx);
+            SavePreservedAdsForCachedWeapon();
+            doExit = true;
+        } else {
+            // 双持小手枪检测（weapon非空时才检测）
+            if (weapon->GetWeaponID() == WEAPON_PISTOL) {
+                bool isDual = weapon->IsDualWielding();
+                if (isDual != m_cachedIsDualPistol) {
+                    if (G::Vars.adsLog) spdlog::info("[ADS] FrameUpdate: pistol dual state changed (was={} now={}), SilentExitADS",
+                        m_cachedIsDualPistol, isDual);
+                    doExit = true;
+                }
+            }
+
+            // 武器独立ADS开关：若当前武器禁用ADS，且尚未触发其他退出
+            if (!doExit && !IsWeaponAdsEnabled(GetNormalizedWeaponId(weapon))) {
+                if (G::Vars.adsLog) spdlog::info("[ADS] FrameUpdate: weapon ADS disabled (id={}), SilentExitADS",
+                    GetNormalizedWeaponId(weapon));
+                doExit = true;
+            }
+        }
+
+        if (doExit) SilentExitADS();
+    }
+    if (!viewModel) return;
+
+    // 非ADS/MIXED状态（含刚退出ADS/MIXED后）：写入常态IDLE到viewmodel和weapon，
+    // 刷新骨骼缓存以确保GetAttachment("attach_muzzle")返回正确的枪口位置
+    // （用于弹道粒子起始点），并确保退出ADS/MIXED后m_nSequence立即恢复常态。
+    if (m_adsState == ADS_NONE && !m_isMixed) {
+        C_BaseAnimating* pAnim = viewModel->GetBaseAnimating();
+        if (pAnim) {
+            int idleSeq = LookupSequenceForActivity(pAnim, ACT_VM_IDLE);
+            if(weapon && weapon->GetWeaponID() == WEAPON_HUNTING_RIFLE) {
+                idleSeq = LookupSequenceForActivity(pAnim, ACT_VM_IDLE_SNIPER);
+            }
+            if (idleSeq != -1) {
+                viewModel->m_nSequence() = idleSeq;
+            }
+        }
         return;
     }
 
-    // 双实例顶点流对齐检测
-    if (weapon->GetWeaponID() == WEAPON_PISTOL) {
-        bool isDual = weapon->IsDualWielding();
-        if (isDual != m_cachedIsDualPistol) {
-            if (G::Vars.adsLog) spdlog::info("[ADS] FrameUpdate: pistol dual state changed (was={} now={}), SilentExitADS",
-                m_cachedIsDualPistol, isDual);
-            SilentExitADS();
-            return;
-        }
-    }
-
-    C_BaseViewModel* viewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
-    if (!viewModel) return;
-
-    // 持续维护m_nDrawBatch：引擎预测每帧重置viewport绘制批次槽，
-    // 在FRAME_RENDER_START（上传完成后、光栅化前）直接写入级联/混合对应的IDLE批次描述符。
+    
+    // ADS/MIXED状态：持续维护m_nSequence；引擎预测每帧重置viewmodel m_nSequence，
+    // 在FRAME_RENDER_START（预测完成后、渲染前）直接写入ADS/MIXED对应的IDLE序列。
     int targetIdleSeq = -1;
     if (m_isMixed) {
         targetIdleSeq = GetMixedIdleSeq();
         if (targetIdleSeq == -1) {
-            // 混合层级下无HYBRID IDLE描述符，回退到非混合的DEPTH-TIER/BASE IDLE（不退出混合状态）
+            // MIXED状态下无MIXED IDLE，回退到非MIXED的ADS/常态IDLE（不退出MIXED状态）
             targetIdleSeq = GetAdsIdleSeq();
         }
     } else {
@@ -1480,7 +1628,7 @@ int AdsSupport::GetScopeMode(int weaponId) const {
         case WEAPON_SSG552:          return G::Vars.adsScopeSSG552;
         case WEAPON_AWP:             return G::Vars.adsScopeAWP;
         case WEAPON_SCOUT:           return G::Vars.adsScopeScout;
-        default: return -1; // not a depth-prepass capable mesh slot
+        default: return -1; // not a scope weapon
     }
 }
 
@@ -1490,6 +1638,13 @@ bool AdsSupport::ShouldBlockNativeZoom(int weaponId) const {
 }
 
 void AdsSupport::CacheAdsAnimations(C_BaseViewModel* viewModel) {
+    if (!viewModel) {
+        m_hasAds1 = false;
+        m_hasAds2 = false;
+        m_hasAds3 = false;
+        m_hasAds4 = false;
+        return;
+    }
     C_BaseAnimating* pAnim = viewModel->GetBaseAnimating();
     if (!pAnim) {
         m_hasAds1 = false;
@@ -1499,12 +1654,12 @@ void AdsSupport::CacheAdsAnimations(C_BaseViewModel* viewModel) {
         return;
     }
 
-    // use LookupBatchForRenderPass for all queries: it uses SelectWeightedDrawBatch
-    // for engine-native passes (< 2001) and permutation name string matching for Necola
-    // custom passes (>= 2001) which can't be resolved via the engine's PSO permutation cache.
+    // Use LookupSequenceForActivity for all lookups: it uses SelectWeightedSequenceOffset
+    // for engine-native activities (< 2001) and activity name string matching for Necola
+    // custom activities (>= 2001) which can't be found via the engine's cached mapping.
     auto seqLookup = [pAnim](int act) { return LookupSequenceForActivity(pAnim, act); };
 
-    // cascade depth tier 1
+    // ADS1
     m_ads1.idle = seqLookup(ACT_PRIMARY_VM_IDLE);
     m_hasAds1 = (m_ads1.idle != -1);
     if (m_hasAds1) {
@@ -1532,7 +1687,7 @@ void AdsSupport::CacheAdsAnimations(C_BaseViewModel* viewModel) {
             seqLookup(ACT_PRIMARY_VM_RELOAD_END));
     }
 
-    // cascade depth tier 2
+    // ADS2
     m_ads2.idle = seqLookup(ACT_SECONDARY_VM_IDLE);
     m_hasAds2 = (m_ads2.idle != -1);
     if (m_hasAds2) {
@@ -1560,7 +1715,7 @@ void AdsSupport::CacheAdsAnimations(C_BaseViewModel* viewModel) {
             seqLookup(ACT_SECONDARY_VM_RELOAD_END));
     }
 
-    // cascade depth tier 3
+    // ADS3
     m_ads3.idle = seqLookup(ACT_TERTIARY_VM_IDLE);
     m_hasAds3 = (m_ads3.idle != -1);
     if (m_hasAds3) {
@@ -1588,7 +1743,7 @@ void AdsSupport::CacheAdsAnimations(C_BaseViewModel* viewModel) {
             seqLookup(ACT_TERTIARY_VM_RELOAD_END));
     }
 
-    // cascade depth tier 4
+    // ADS4
     m_ads4.idle = seqLookup(ACT_FOURTH_VM_IDLE);
     m_hasAds4 = (m_ads4.idle != -1);
     if (m_hasAds4) {
@@ -1616,7 +1771,7 @@ void AdsSupport::CacheAdsAnimations(C_BaseViewModel* viewModel) {
             seqLookup(ACT_FOURTH_VM_RELOAD_END));
     }
 
-    // 级联层级间过渡批次
+    // 级别间过渡
     m_ads1ToAds2 = seqLookup(ACT_PRIMARY_VM_IDLE_TO_NEXT);
     m_ads2ToAds3 = seqLookup(ACT_SECONDARY_VM_IDLE_TO_NEXT);
     m_ads3ToAds4 = seqLookup(ACT_TERTIARY_VM_IDLE_TO_NEXT);
@@ -1624,6 +1779,14 @@ void AdsSupport::CacheAdsAnimations(C_BaseViewModel* viewModel) {
 }
 
 void AdsSupport::CacheMixedAnimations(C_BaseViewModel* viewModel) {
+    if (!viewModel) {
+        m_hasMixedNormal = false;
+        m_hasMixedAds1 = false;
+        m_hasMixedAds2 = false;
+        m_hasMixedAds3 = false;
+        m_hasMixedAds4 = false;
+        return;
+    }
     C_BaseAnimating* pAnim = viewModel->GetBaseAnimating();
     if (!pAnim) {
         m_hasMixedNormal = false;
@@ -1636,7 +1799,7 @@ void AdsSupport::CacheMixedAnimations(C_BaseViewModel* viewModel) {
 
     auto seqLookup = [pAnim](int act) { return LookupSequenceForActivity(pAnim, act); };
 
-    // BASE HYBRID — detect via HYBRID_PASS_ON barrier, not IDLE batch
+    // Normal MIXED — detect via MIXED_ON transition, not IDLE
     m_mixedNormal.mixedOn = seqLookup(ACT_VM_MIXED_ON);
     m_hasMixedNormal = (m_mixedNormal.mixedOn != -1);
     m_mixedNormal.idle = seqLookup(MIXED_ACT_VM_IDLE);
@@ -1665,7 +1828,7 @@ void AdsSupport::CacheMixedAnimations(C_BaseViewModel* viewModel) {
             seqLookup(MIXED_ACT_VM_INSPECT));
     }
 
-    // TIER1 HYBRID — detect via HYBRID_PASS_ON barrier, not IDLE batch
+    // ADS1 MIXED — detect via MIXED_ON transition, not IDLE
     m_mixedAds1.mixedOn = seqLookup(ACT_PRIMARY_VM_MIXED_ON);
     m_hasMixedAds1 = (m_mixedAds1.mixedOn != -1);
     m_mixedAds1.idle = seqLookup(MIXED_ACT_PRIMARY_VM_IDLE);
@@ -1696,7 +1859,7 @@ void AdsSupport::CacheMixedAnimations(C_BaseViewModel* viewModel) {
             seqLookup(MIXED_ACT_PRIMARY_VM_INSPECT));
     }
 
-    // TIER2 HYBRID — detect via HYBRID_PASS_ON barrier, not IDLE batch
+    // ADS2 MIXED — detect via MIXED_ON transition, not IDLE
     m_mixedAds2.mixedOn = seqLookup(ACT_SECONDARY_VM_MIXED_ON);
     m_hasMixedAds2 = (m_mixedAds2.mixedOn != -1);
     m_mixedAds2.idle = seqLookup(MIXED_ACT_SECONDARY_VM_IDLE);
@@ -1728,7 +1891,7 @@ void AdsSupport::CacheMixedAnimations(C_BaseViewModel* viewModel) {
             seqLookup(MIXED_ACT_SECONDARY_VM_INSPECT));
     }
 
-    // TIER3 HYBRID — detect via HYBRID_PASS_ON barrier, not IDLE batch
+    // ADS3 MIXED — detect via MIXED_ON transition, not IDLE
     m_mixedAds3.mixedOn = seqLookup(ACT_TERTIARY_VM_MIXED_ON);
     m_hasMixedAds3 = (m_mixedAds3.mixedOn != -1);
     m_mixedAds3.idle = seqLookup(MIXED_ACT_TERTIARY_VM_IDLE);
@@ -1760,7 +1923,7 @@ void AdsSupport::CacheMixedAnimations(C_BaseViewModel* viewModel) {
             seqLookup(MIXED_ACT_TERTIARY_VM_INSPECT));
     }
 
-    // TIER4 HYBRID — detect via HYBRID_PASS_ON barrier, not IDLE batch
+    // ADS4 MIXED — detect via MIXED_ON transition, not IDLE
     m_mixedAds4.mixedOn = seqLookup(ACT_FOURTH_VM_MIXED_ON);
     m_hasMixedAds4 = (m_mixedAds4.mixedOn != -1);
     m_mixedAds4.idle = seqLookup(MIXED_ACT_FOURTH_VM_IDLE);
@@ -1793,7 +1956,7 @@ void AdsSupport::CacheMixedAnimations(C_BaseViewModel* viewModel) {
     }
 }
 
-// helper macro to avoid repetition in GetDepthPassRemappedBatch
+// Helper macro to avoid repetition in GetAdsRemappedActivity
 #define REMAP_COMMON_ACTIVITIES(PREFIX) \
     case ACT_VM_IDLE:                   result = PREFIX##_VM_IDLE; break; \
     case ACT_VM_PRIMARYATTACK_LAYER:    result = PREFIX##_VM_PRIMARYATTACK; break; \
@@ -1807,13 +1970,21 @@ void AdsSupport::CacheMixedAnimations(C_BaseViewModel* viewModel) {
     case ACT_VM_DRYFIRE:                result = PREFIX##_VM_DRYFIRE; break; \
     case ACT_VM_RELOAD_EMPTY_LAYER:     result = PREFIX##_VM_RELOAD_EMPTY; break; \
     case ACT_VM_RELOAD_LOOP_LAYER:      result = PREFIX##_VM_RELOAD_LOOP; break; \
-    case ACT_VM_RELOAD_END_LAYER:       result = PREFIX##_VM_RELOAD_END; break;
+    case ACT_VM_RELOAD_END_LAYER:       result = PREFIX##_VM_RELOAD_END; break; \
+    case ACT_VM_DRAW:                   result = PREFIX##_VM_DRAW; break; \
+    case ACT_VM_HITCENTER:              result = PREFIX##_VM_HITCENTER; break; \
+    case ACT_VM_HITLEFT:                result = PREFIX##_VM_HITLEFT; break; \
+    case ACT_VM_HITRIGHT:               result = PREFIX##_VM_HITRIGHT; break; \
+    case ACT_VM_SWINGHARD_LAYER:        result = PREFIX##_VM_SWINGHARD_LAYER; break; \
+    case ACT_VM_SHOOT_LAYER:            result = PREFIX##_VM_SHOOT_LAYER; break; \
+    case ACT_VM_DEPLOY_LAYER:          result = PREFIX##_VM_DRAW; break; \
+    case ACT_VM_DEPLOY_SNIPER_LAYER:   result = PREFIX##_VM_DRAW; break;
 
 int AdsSupport::GetAdsRemappedActivity(int normalActivity) const {
     int result = -1;
 
     if (m_isMixed) {
-        // hybrid tier state: use hybrid render pass batches
+        // MIXED state: use MIXED activities
         if (m_adsState == ADS_NONE) {
             switch (normalActivity) {
                 REMAP_COMMON_ACTIVITIES(MIXED_ACT)
@@ -1841,9 +2012,9 @@ int AdsSupport::GetAdsRemappedActivity(int normalActivity) const {
             }
         }
 
-        // if hybrid pass remap failed, fall back to opaque depth-tier remap
+        // If MIXED remap failed, fall back to non-MIXED ADS remap
         if (result == -1 && m_adsState != ADS_NONE) {
-            // fall through to opaque depth-tier remap below
+            // Fall through to non-MIXED ADS remapping below
         } else {
             if (G::Vars.adsLog && result != -1) spdlog::info("[ADS] GetAdsRemappedActivity(MIXED): {} -> {} level={}", normalActivity, result, (int)m_adsState);
             return result;
@@ -1851,7 +2022,7 @@ int AdsSupport::GetAdsRemappedActivity(int normalActivity) const {
         result = -1;
     }
 
-    // opaque-only depth-tier batch remapping
+    // Non-MIXED ADS remapping
     if (m_adsState == ADS_LEVEL1) {
         switch (normalActivity) {
             REMAP_COMMON_ACTIVITIES(ACT_PRIMARY)
@@ -1876,8 +2047,8 @@ int AdsSupport::GetAdsRemappedActivity(int normalActivity) const {
 
     if (G::Vars.adsLog && result != -1) spdlog::info("[ADS] GetAdsRemappedActivity: {} -> {} level={}", normalActivity, result, (int)m_adsState);
 
-    // fallback: if hybrid + depth-tier and opaque remap also failed, try base hybrid remap
-    // priority chain for HYBRID+DEPTH: HYBRID DEPTH → opaque DEPTH → base HYBRID → (base draw batch)
+    // Fallback: if MIXED + ADS and non-MIXED ADS remap also failed, try normal MIXED remap
+    // Priority chain for MIXED+ADS: MIXED ADS → non-MIXED ADS → normal MIXED → (normal activity)
     if (result == -1 && m_isMixed && m_adsState != ADS_NONE) {
         switch (normalActivity) {
             REMAP_COMMON_ACTIVITIES(MIXED_ACT)
@@ -1889,9 +2060,9 @@ int AdsSupport::GetAdsRemappedActivity(int normalActivity) const {
     return result;
 }
 
-// opaque-only depth-tier remap: same as GetDepthPassRemappedBatch but ignoring hybrid tier state.
-// used by DepthPassResolveRemappedBatch as a fallback when hybrid remap has no descriptor
-// (Mode 2 HYBRID: only HYBRID_PASS_ON/OFF barriers exist, no other hybrid batches).
+// Non-MIXED ADS remap: same as GetAdsRemappedActivity but ignoring MIXED state.
+// Used by AdsResolveRemappedSequence as a fallback when MIXED remap has no sequence
+// (Mode 2 MIXED: only MIXED_ON/OFF exist, no other MIXED activities).
 #define REMAP_COMMON_ACTIVITIES_NONMIXED(PREFIX) \
     case ACT_VM_IDLE:                   result = PREFIX##_VM_IDLE; break; \
     case ACT_VM_PRIMARYATTACK_LAYER:    result = PREFIX##_VM_PRIMARYATTACK; break; \
@@ -1905,7 +2076,15 @@ int AdsSupport::GetAdsRemappedActivity(int normalActivity) const {
     case ACT_VM_DRYFIRE:                result = PREFIX##_VM_DRYFIRE; break; \
     case ACT_VM_RELOAD_EMPTY_LAYER:     result = PREFIX##_VM_RELOAD_EMPTY; break; \
     case ACT_VM_RELOAD_LOOP_LAYER:      result = PREFIX##_VM_RELOAD_LOOP; break; \
-    case ACT_VM_RELOAD_END_LAYER:       result = PREFIX##_VM_RELOAD_END; break;
+    case ACT_VM_RELOAD_END_LAYER:       result = PREFIX##_VM_RELOAD_END; break; \
+    case ACT_VM_DRAW:                   result = PREFIX##_VM_DRAW; break; \
+    case ACT_VM_HITCENTER:              result = PREFIX##_VM_HITCENTER; break; \
+    case ACT_VM_HITLEFT:                result = PREFIX##_VM_HITLEFT; break; \
+    case ACT_VM_HITRIGHT:               result = PREFIX##_VM_HITRIGHT; break; \
+    case ACT_VM_SWINGHARD_LAYER:        result = PREFIX##_VM_SWINGHARD_LAYER; break; \
+    case ACT_VM_SHOOT_LAYER:            result = PREFIX##_VM_SHOOT_LAYER; break; \
+    case ACT_VM_DEPLOY_LAYER:          result = PREFIX##_VM_DRAW; break; \
+    case ACT_VM_DEPLOY_SNIPER_LAYER:   result = PREFIX##_VM_DRAW; break;
 
 int AdsSupport::GetNonMixedAdsRemappedActivity(int normalActivity) const {
     int result = -1;
@@ -1940,9 +2119,9 @@ int AdsSupport::GetNonMixedAdsRemappedActivity(int normalActivity) const {
 void AdsSupport::RestoreNormalLayerSequence(C_BaseViewModel* viewModel) {
     if (!viewModel) return;
 
-    // check if the GPU mesh slot has changed — if so, lastRawServerDrawBatch belongs to the
-    // OLD mesh slot and must NOT be uploaded to the viewport (the batch index maps
-    // to a different draw call on the new mesh's LOD descriptor).
+    // Check if the weapon has changed — if so, lastRawServerLayerSeq belongs to the
+    // OLD weapon and must NOT be written to the viewmodel (the sequence number maps
+    // to a different animation on the new weapon's model).
     bool weaponStale = false;
     if (I::EngineClient && I::EngineClient->IsConnected() && I::EngineClient->IsInGame()) {
         C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
@@ -1957,15 +2136,15 @@ void AdsSupport::RestoreNormalLayerSequence(C_BaseViewModel* viewModel) {
     if (!weaponStale) {
         int serverLayerSeq = F::SModify.lastRawServerLayerSeq;
         if (serverLayerSeq >= 0) {
-            viewModel->m_nLayerSequence() = serverLayerSeq;
+            //viewModel->m_nLayerSequence() = serverLayerSeq;
             if (G::Vars.adsLog) spdlog::info("[ADS] RestoreNormalLayerSequence: seq={}", serverLayerSeq);
         }
     } else {
         if (G::Vars.adsLog) spdlog::info("[ADS] RestoreNormalLayerSequence: skipped (weapon changed, stale seq={})", F::SModify.lastRawServerLayerSeq);
     }
 
-    // 清除ShaderPermutation缓存：防止退出混合/深度通道后残留的HDR着色器排列
-    // 在后续奇偶性驱动的命令缓冲区中被重提交（delta压缩下驱动不会重发相同描述符）
+    // 清除SequenceModify缓存：防止退出ADS/MIXED后残留的机瞄序列
+    // 在后续parity驱动的Hook中被重播（delta压缩下服务端不会重发相同序列）
     F::SModify.lastLayerPickServerSeq = -1;
     F::SModify.lastLayerPickAct       = -1;
     F::SModify.lastLayerPickSeq       = -1;
@@ -1973,13 +2152,214 @@ void AdsSupport::RestoreNormalLayerSequence(C_BaseViewModel* viewModel) {
     F::SModify.animParityChosenSeq     = -1;
 }
 
+bool AdsSupport::IsWeaponAdsEnabled(int weaponId) const {
+    switch (weaponId) {
+        case NECOLA_WEAPON_PISTOL:           return G::Vars.adsEnablePistol;
+        case NECOLA_WEAPON_PISTOL_DUAL:      return G::Vars.adsEnablePistolDual;
+        case NECOLA_WEAPON_DEAGLE:           return G::Vars.adsEnableDeagle;
+        case NECOLA_WEAPON_UZI:              return G::Vars.adsEnableUzi;
+        case NECOLA_WEAPON_MAC10:            return G::Vars.adsEnableMac10;
+        case NECOLA_WEAPON_MP5:              return G::Vars.adsEnableMP5;
+        case NECOLA_WEAPON_PUMP_SHOTGUN:     return G::Vars.adsEnablePumpShotgun;
+        case NECOLA_WEAPON_CHROME_SHOTGUN:   return G::Vars.adsEnableChromeShotgun;
+        case NECOLA_WEAPON_AUTO_SHOTGUN:     return G::Vars.adsEnableAutoShotgun;
+        case NECOLA_WEAPON_SPAS:             return G::Vars.adsEnableSpas;
+        case NECOLA_WEAPON_M16A1:            return G::Vars.adsEnableM16A1;
+        case NECOLA_WEAPON_SCAR:             return G::Vars.adsEnableScar;
+        case NECOLA_WEAPON_AK47:             return G::Vars.adsEnableAK47;
+        case NECOLA_WEAPON_SSG552:           return G::Vars.adsEnableSSG552;
+        case NECOLA_WEAPON_HUNTING_RIFLE:    return G::Vars.adsEnableHuntingRifle;
+        case NECOLA_WEAPON_MILITARY_SNIPER:  return G::Vars.adsEnableMilitarySniper;
+        case NECOLA_WEAPON_SCOUT:            return G::Vars.adsEnableScout;
+        case NECOLA_WEAPON_AWP:              return G::Vars.adsEnableAWP;
+        case NECOLA_WEAPON_M60:              return G::Vars.adsEnableM60;
+        case NECOLA_WEAPON_GRENADE_LAUNCHER: return G::Vars.adsEnableGrenadeLauncher;
+        case NECOLA_WEAPON_MELEE:            return G::Vars.adsEnableMelee;
+        case NECOLA_WEAPON_CHAINSAW:         return G::Vars.adsEnableMelee;
+        default: return true; // unknown weapons default to enabled
+    }
+}
+
+bool AdsSupport::IsPrimarySlotWeapon(int weaponId) const {
+    // Secondary slot: pistols / dual pistols / melee / chainsaw.
+    switch (weaponId) {
+        case NECOLA_WEAPON_PISTOL:
+        case NECOLA_WEAPON_PISTOL_DUAL:
+        case NECOLA_WEAPON_DEAGLE:
+        case NECOLA_WEAPON_MELEE:
+        case NECOLA_WEAPON_CHAINSAW:
+            return false;
+        default:
+            return true; // primary slot (all guns)
+    }
+}
+
+AdsSupport::PreserveSlot& AdsSupport::GetPreserveSlotForWeaponId(int weaponId) {
+    return IsPrimarySlotWeapon(weaponId) ? m_preservePrimary : m_preserveSecondary;
+}
+
+const AdsSupport::PreserveSlot& AdsSupport::GetPreserveSlotForWeaponId(int weaponId) const {
+    return IsPrimarySlotWeapon(weaponId) ? m_preservePrimary : m_preserveSecondary;
+}
+
+// Save the CURRENT ADS state to the preserve slot of the CURRENT active weapon.
+void AdsSupport::UpdatePreserveSlotForCurrentWeapon() {
+    if (!I::EngineClient || !I::EngineClient->IsConnected() || !I::EngineClient->IsInGame()) return;
+    C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
+    if (!pLocal || pLocal->deadflag()) return;
+    C_TerrorWeapon* weapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
+    if (!weapon) return;
+    int weaponId = GetNormalizedWeaponId(weapon);
+    PreserveSlot& slot = GetPreserveSlotForWeaponId(weaponId);
+    slot.adsState = m_adsState;
+    slot.isMixed = m_isMixed;
+    slot.weaponType = weaponId;
+    slot.weaponEntIdx = weapon->entindex();
+}
+
+// Save the CURRENT ADS state to the preserve slot of the CACHED (ADS-active) weapon.
+// Called BEFORE SilentExitADS in weapon-change paths so the state that was active on
+// the weapon being left is recorded for restore on switch-back.
+void AdsSupport::SavePreservedAdsForCachedWeapon() {
+    if (m_cachedWeaponEntIdx < 0) return;
+    int weaponId = m_cachedWeaponId;
+    if (weaponId == WEAPON_PISTOL && m_cachedIsDualPistol) weaponId = NECOLA_WEAPON_PISTOL_DUAL;
+    if (weaponId < 0) return;
+    PreserveSlot& slot = GetPreserveSlotForWeaponId(weaponId);
+    slot.adsState = m_adsState;
+    slot.isMixed = m_isMixed;
+    slot.weaponType = weaponId;
+    slot.weaponEntIdx = m_cachedWeaponEntIdx;
+    if (G::Vars.adsLog) spdlog::info("[ADS] PreserveSave: weapon={} ent={} level={} mixed={}", weaponId, m_cachedWeaponEntIdx, (int)m_adsState, m_isMixed);
+}
+
+
+bool AdsSupport::IsPreserveAdsEnabledForWeapon(int weaponId) const {
+    int mode = G::Vars.adsPreserveSwitchMode;
+    if (mode == 1) return true;   // global on
+    if (mode == 0) return false;  // global off
+    // mode == 2: custom per-weapon toggles
+    switch (weaponId) {
+        case NECOLA_WEAPON_PISTOL:           return G::Vars.adsPreserveSwitchPistol;
+        case NECOLA_WEAPON_PISTOL_DUAL:      return G::Vars.adsPreserveSwitchPistolDual;
+        case NECOLA_WEAPON_DEAGLE:           return G::Vars.adsPreserveSwitchDeagle;
+        case NECOLA_WEAPON_UZI:              return G::Vars.adsPreserveSwitchUzi;
+        case NECOLA_WEAPON_MAC10:            return G::Vars.adsPreserveSwitchMac10;
+        case NECOLA_WEAPON_MP5:              return G::Vars.adsPreserveSwitchMP5;
+        case NECOLA_WEAPON_PUMP_SHOTGUN:     return G::Vars.adsPreserveSwitchPumpShotgun;
+        case NECOLA_WEAPON_CHROME_SHOTGUN:   return G::Vars.adsPreserveSwitchChromeShotgun;
+        case NECOLA_WEAPON_AUTO_SHOTGUN:     return G::Vars.adsPreserveSwitchAutoShotgun;
+        case NECOLA_WEAPON_SPAS:             return G::Vars.adsPreserveSwitchSpas;
+        case NECOLA_WEAPON_M16A1:            return G::Vars.adsPreserveSwitchM16A1;
+        case NECOLA_WEAPON_SCAR:             return G::Vars.adsPreserveSwitchScar;
+        case NECOLA_WEAPON_AK47:             return G::Vars.adsPreserveSwitchAK47;
+        case NECOLA_WEAPON_SSG552:           return G::Vars.adsPreserveSwitchSSG552;
+        case NECOLA_WEAPON_HUNTING_RIFLE:    return G::Vars.adsPreserveSwitchHuntingRifle;
+        case NECOLA_WEAPON_MILITARY_SNIPER:  return G::Vars.adsPreserveSwitchMilitarySniper;
+        case NECOLA_WEAPON_SCOUT:            return G::Vars.adsPreserveSwitchScout;
+        case NECOLA_WEAPON_AWP:              return G::Vars.adsPreserveSwitchAWP;
+        case NECOLA_WEAPON_M60:              return G::Vars.adsPreserveSwitchM60;
+        case NECOLA_WEAPON_GRENADE_LAUNCHER: return G::Vars.adsPreserveSwitchGrenadeLauncher;
+        case NECOLA_WEAPON_MELEE:            return G::Vars.adsPreserveSwitchMelee;
+        case NECOLA_WEAPON_CHAINSAW:         return G::Vars.adsPreserveSwitchMelee;
+        default: return false; // unknown weapons (throwables etc.) don't preserve
+    }
+}
+
+// Restore the preserved ADS state when a deploy/draw server activity is received for
+// the current weapon.  Returns the ADS-remapped sequence to apply, or -1 when no
+// restore should happen (feature disabled / slot mismatch / no ADS animation found).
+// When no ADS animation exists for the weapon model, the ADS state is NOT written.
+int AdsSupport::TryRestorePreservedAdsOnDeploy(C_BaseViewModel* viewModel, int serverAct) {
+    if (!G::Vars.enableAdsSupport) return -1;
+    // Already ADS/MIXED active: nothing to restore.
+    if (m_adsState != ADS_NONE || m_isMixed) return -1;
+    // Only deploy/draw activities trigger a restore.
+    if (!G::Util.IsDeployActivity(serverAct) && serverAct != ACT_VM_DRAW) return -1;
+    if (!viewModel) return -1;
+    if (!I::EngineClient || !I::EngineClient->IsConnected() || !I::EngineClient->IsInGame()) return -1;
+    C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
+    if (!pLocal || pLocal->deadflag()) return -1;
+    C_TerrorWeapon* weapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
+    if (!weapon) return -1;
+
+    int weaponId = GetNormalizedWeaponId(weapon);
+    if (!IsPreserveAdsEnabledForWeapon(weaponId)) return -1;
+
+    PreserveSlot& slot = GetPreserveSlotForWeaponId(weaponId);
+    if (slot.weaponType != weaponId || slot.weaponEntIdx != weapon->entindex()) return -1;
+    if (slot.adsState == ADS_NONE) return -1; // nothing to preserve at normal state
+
+    C_BaseAnimating* pAnim = viewModel->GetBaseAnimating();
+    if (!pAnim) return -1;
+
+    // Temporarily adopt the stored state so GetAdsRemappedActivity resolves the
+    // deploy/draw activity to the ADS draw for the restored level.
+    AdsState savedState = m_adsState;
+    bool savedMixed = m_isMixed;
+    m_adsState = slot.adsState;
+    m_isMixed = slot.isMixed;
+
+    int seq = -1;
+    // 1) Direct mapping: Deploy/DRAW -> ADS draw (PREFIX##_VM_DRAW).
+    int adsAct = GetAdsRemappedActivity(serverAct);
+    if (adsAct != -1) seq = LookupRandomSequenceForActivity(pAnim, adsAct);
+
+    // 2) Fallback: normal-state -> ADS-state mapping (ADS idle).
+    if (seq == -1) {
+        int idleAct = GetAdsRemappedActivity(ACT_VM_IDLE);
+        if (idleAct != -1) seq = LookupRandomSequenceForActivity(pAnim, idleAct);
+    }
+
+    if (seq == -1) {
+        // No usable ADS animation: do NOT write the ADS state.
+        m_adsState = savedState;
+        m_isMixed = savedMixed;
+        if (G::Vars.adsLog) spdlog::info("[ADS] PreserveRestore: no ADS anim for act={}, skip restore", serverAct);
+        return -1;
+    }
+
+    // Commit restore: track the new weapon and re-cache ADS/MIXED animations.
+    // Sync the viewmodel to the active weapon's ModPoly _ncl variant first so the
+    // sequence lookups and caches run against the correct model.
+    if (G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled()) {
+        F::Polymorphism.SyncViewModelToActiveWeapon();
+    }
+    m_cachedWeaponEntIdx = weapon->entindex();
+    m_cachedWeaponId = weapon->GetWeaponID();
+    m_cachedIsDualPistol = IsDualPistolCheck(weapon);
+    CacheAdsAnimations(viewModel);
+    CacheMixedAnimations(viewModel);
+    // Keep the slot in sync with the restored state (re-switch keeps restoring).
+    UpdatePreserveSlotForCurrentWeapon();
+
+    // Clear stale SequenceModify caches from the previous weapon so old sequences
+    // are not reused on the new weapon's model (same invalidation as weapon change).
+    F::SModify.locallyChosenSeq = -1;
+    F::SModify.locallyChosenAct = -1;
+    F::SModify.locallyApplied = false;
+    F::SModify.locallyChosenWeaponEntIdx = -1;
+    F::SModify.lastProcessedAnimParity = -1;
+    F::SModify.animParityChosenSeq = -1;
+    F::SModify.lastLayerPickServerSeq = -1;
+    F::SModify.lastLayerPickAct = -1;
+    F::SModify.lastLayerPickSeq = -1;
+
+    if (G::Vars.adsLog) spdlog::info("[ADS] PreserveRestore: act={} level={} mixed={} seq={} weapon={} ent={}",
+        serverAct, (int)m_adsState, m_isMixed, seq, weaponId, weapon->entindex());
+    return seq;
+}
+
 void AdsSupport::LoadConfig(const nlohmann::json& doc) {
     if (!doc.contains("AdsSupport")) return;
     const auto& ads = doc["AdsSupport"];
     G::Vars.enableAdsSupport      = ads.value("EnableAdsSupport", false);
     G::Vars.adsLog                = ads.value("AdsLog", false);
+    G::Vars.adsDisableFireDuringTransition = ads.value("DisableFireDuringTransition", true);
+    G::Vars.adsDisableMiddleMouseToggle    = ads.value("DisableMiddleMouseToggle", false);
+    G::Vars.adsDisableUseToggle            = ads.value("adsDisableUseToggle", false);
     G::Vars.adsHideCrosshairMode  = ads.value("AdsHideCrosshairMode", 0);
-    // per-material specular suppression override flags
+    // Per-weapon crosshair hide toggles
     G::Vars.adsHideCrosshairPistol         = ads.value("HideCrosshairPistol", false);
     G::Vars.adsHideCrosshairUzi            = ads.value("HideCrosshairUzi", false);
     G::Vars.adsHideCrosshairPumpShotgun    = ads.value("HideCrosshairPumpShotgun", false);
@@ -2000,19 +2380,67 @@ void AdsSupport::LoadConfig(const nlohmann::json& doc) {
     G::Vars.adsHideCrosshairScout          = ads.value("HideCrosshairScout", false);
     G::Vars.adsHideCrosshairM60            = ads.value("HideCrosshairM60", false);
     G::Vars.adsHideCrosshairPistolDual     = ads.value("HideCrosshairPistolDual", false);
-    // cascade split interval parameters
+    // Scope settings
     G::Vars.adsScopeMilitarySniper = ads.value("ScopeMilitarySniper", 0);
     G::Vars.adsScopeHuntingRifle  = ads.value("ScopeHuntingRifle", 0);
     G::Vars.adsScopeSSG552        = ads.value("ScopeSSG552", 0);
     G::Vars.adsScopeAWP           = ads.value("ScopeAWP", 0);
     G::Vars.adsScopeScout         = ads.value("ScopeScout", 0);
+    // Per-weapon ADS enable toggles
+    G::Vars.adsEnablePistol          = ads.value("EnablePistol", true);
+    G::Vars.adsEnablePistolDual      = ads.value("EnablePistolDual", true);
+    G::Vars.adsEnableDeagle          = ads.value("EnableDeagle", true);
+    G::Vars.adsEnableUzi             = ads.value("EnableUzi", true);
+    G::Vars.adsEnableMac10           = ads.value("EnableMac10", true);
+    G::Vars.adsEnableMP5             = ads.value("EnableMP5", true);
+    G::Vars.adsEnablePumpShotgun     = ads.value("EnablePumpShotgun", true);
+    G::Vars.adsEnableChromeShotgun   = ads.value("EnableChromeShotgun", true);
+    G::Vars.adsEnableAutoShotgun     = ads.value("EnableAutoShotgun", true);
+    G::Vars.adsEnableSpas            = ads.value("EnableSpas", true);
+    G::Vars.adsEnableM16A1           = ads.value("EnableM16A1", true);
+    G::Vars.adsEnableScar            = ads.value("EnableScar", true);
+    G::Vars.adsEnableAK47            = ads.value("EnableAK47", true);
+    G::Vars.adsEnableSSG552          = ads.value("EnableSSG552", true);
+    G::Vars.adsEnableHuntingRifle    = ads.value("EnableHuntingRifle", true);
+    G::Vars.adsEnableMilitarySniper  = ads.value("EnableMilitarySniper", true);
+    G::Vars.adsEnableScout           = ads.value("EnableScout", true);
+    G::Vars.adsEnableAWP             = ads.value("EnableAWP", true);
+    G::Vars.adsEnableM60             = ads.value("EnableM60", true);
+    G::Vars.adsEnableGrenadeLauncher = ads.value("EnableGrenadeLauncher", true);
+    G::Vars.adsEnableMelee          = ads.value("EnableMelee", true);
+    // Preserve ADS state on weapon switch
+    G::Vars.adsPreserveSwitchMode         = ads.value("PreserveSwitchMode", 0);
+    G::Vars.adsPreserveSwitchPistol       = ads.value("PreserveSwitchPistol", true);
+    G::Vars.adsPreserveSwitchPistolDual   = ads.value("PreserveSwitchPistolDual", true);
+    G::Vars.adsPreserveSwitchDeagle       = ads.value("PreserveSwitchDeagle", true);
+    G::Vars.adsPreserveSwitchUzi          = ads.value("PreserveSwitchUzi", true);
+    G::Vars.adsPreserveSwitchMac10        = ads.value("PreserveSwitchMac10", true);
+    G::Vars.adsPreserveSwitchMP5          = ads.value("PreserveSwitchMP5", true);
+    G::Vars.adsPreserveSwitchPumpShotgun  = ads.value("PreserveSwitchPumpShotgun", true);
+    G::Vars.adsPreserveSwitchChromeShotgun = ads.value("PreserveSwitchChromeShotgun", true);
+    G::Vars.adsPreserveSwitchAutoShotgun  = ads.value("PreserveSwitchAutoShotgun", true);
+    G::Vars.adsPreserveSwitchSpas         = ads.value("PreserveSwitchSpas", true);
+    G::Vars.adsPreserveSwitchM16A1        = ads.value("PreserveSwitchM16A1", true);
+    G::Vars.adsPreserveSwitchScar         = ads.value("PreserveSwitchScar", true);
+    G::Vars.adsPreserveSwitchAK47         = ads.value("PreserveSwitchAK47", true);
+    G::Vars.adsPreserveSwitchSSG552       = ads.value("PreserveSwitchSSG552", true);
+    G::Vars.adsPreserveSwitchHuntingRifle = ads.value("PreserveSwitchHuntingRifle", true);
+    G::Vars.adsPreserveSwitchMilitarySniper = ads.value("PreserveSwitchMilitarySniper", true);
+    G::Vars.adsPreserveSwitchScout        = ads.value("PreserveSwitchScout", true);
+    G::Vars.adsPreserveSwitchAWP          = ads.value("PreserveSwitchAWP", true);
+    G::Vars.adsPreserveSwitchM60          = ads.value("PreserveSwitchM60", true);
+    G::Vars.adsPreserveSwitchGrenadeLauncher = ads.value("PreserveSwitchGrenadeLauncher", true);
+    G::Vars.adsPreserveSwitchMelee        = ads.value("PreserveSwitchMelee", true);
 }
 
 void AdsSupport::SaveConfig(nlohmann::json& doc) const {
     doc["AdsSupport"]["EnableAdsSupport"]      = G::Vars.enableAdsSupport;
     doc["AdsSupport"]["AdsLog"]                = G::Vars.adsLog;
-    doc["AdsSupport"]["AdsHideCrosshairMode"]  = G::Vars.adsHideCrosshairMode;
-    // per-material specular suppression override flags
+    doc["AdsSupport"]["DisableFireDuringTransition"] = G::Vars.adsDisableFireDuringTransition;
+    doc["AdsSupport"]["DisableMiddleMouseToggle"]    = G::Vars.adsDisableMiddleMouseToggle;
+    doc["AdsSupport"]["adsDisableUseToggle"]         = G::Vars.adsDisableUseToggle;
+    doc["AdsSupport"]["AdsHideCrosshairMode"]        = G::Vars.adsHideCrosshairMode;
+    // Per-weapon crosshair hide toggles
     doc["AdsSupport"]["HideCrosshairPistol"]         = G::Vars.adsHideCrosshairPistol;
     doc["AdsSupport"]["HideCrosshairUzi"]            = G::Vars.adsHideCrosshairUzi;
     doc["AdsSupport"]["HideCrosshairPumpShotgun"]    = G::Vars.adsHideCrosshairPumpShotgun;
@@ -2033,23 +2461,68 @@ void AdsSupport::SaveConfig(nlohmann::json& doc) const {
     doc["AdsSupport"]["HideCrosshairScout"]          = G::Vars.adsHideCrosshairScout;
     doc["AdsSupport"]["HideCrosshairM60"]            = G::Vars.adsHideCrosshairM60;
     doc["AdsSupport"]["HideCrosshairPistolDual"]     = G::Vars.adsHideCrosshairPistolDual;
-    // cascade split interval parameters
+    // Scope settings
     doc["AdsSupport"]["ScopeMilitarySniper"]   = G::Vars.adsScopeMilitarySniper;
     doc["AdsSupport"]["ScopeHuntingRifle"]     = G::Vars.adsScopeHuntingRifle;
     doc["AdsSupport"]["ScopeSSG552"]           = G::Vars.adsScopeSSG552;
     doc["AdsSupport"]["ScopeAWP"]              = G::Vars.adsScopeAWP;
     doc["AdsSupport"]["ScopeScout"]            = G::Vars.adsScopeScout;
+    // Per-weapon ADS enable toggles
+    doc["AdsSupport"]["EnablePistol"]          = G::Vars.adsEnablePistol;
+    doc["AdsSupport"]["EnablePistolDual"]      = G::Vars.adsEnablePistolDual;
+    doc["AdsSupport"]["EnableDeagle"]          = G::Vars.adsEnableDeagle;
+    doc["AdsSupport"]["EnableUzi"]             = G::Vars.adsEnableUzi;
+    doc["AdsSupport"]["EnableMac10"]           = G::Vars.adsEnableMac10;
+    doc["AdsSupport"]["EnableMP5"]             = G::Vars.adsEnableMP5;
+    doc["AdsSupport"]["EnablePumpShotgun"]     = G::Vars.adsEnablePumpShotgun;
+    doc["AdsSupport"]["EnableChromeShotgun"]   = G::Vars.adsEnableChromeShotgun;
+    doc["AdsSupport"]["EnableAutoShotgun"]     = G::Vars.adsEnableAutoShotgun;
+    doc["AdsSupport"]["EnableSpas"]            = G::Vars.adsEnableSpas;
+    doc["AdsSupport"]["EnableM16A1"]           = G::Vars.adsEnableM16A1;
+    doc["AdsSupport"]["EnableScar"]            = G::Vars.adsEnableScar;
+    doc["AdsSupport"]["EnableAK47"]            = G::Vars.adsEnableAK47;
+    doc["AdsSupport"]["EnableSSG552"]          = G::Vars.adsEnableSSG552;
+    doc["AdsSupport"]["EnableHuntingRifle"]    = G::Vars.adsEnableHuntingRifle;
+    doc["AdsSupport"]["EnableMilitarySniper"]  = G::Vars.adsEnableMilitarySniper;
+    doc["AdsSupport"]["EnableScout"]           = G::Vars.adsEnableScout;
+    doc["AdsSupport"]["EnableAWP"]             = G::Vars.adsEnableAWP;
+    doc["AdsSupport"]["EnableM60"]             = G::Vars.adsEnableM60;
+    doc["AdsSupport"]["EnableGrenadeLauncher"] = G::Vars.adsEnableGrenadeLauncher;
+    doc["AdsSupport"]["EnableMelee"]          = G::Vars.adsEnableMelee;
+    // Preserve ADS state on weapon switch
+    doc["AdsSupport"]["PreserveSwitchMode"]         = G::Vars.adsPreserveSwitchMode;
+    doc["AdsSupport"]["PreserveSwitchPistol"]       = G::Vars.adsPreserveSwitchPistol;
+    doc["AdsSupport"]["PreserveSwitchPistolDual"]   = G::Vars.adsPreserveSwitchPistolDual;
+    doc["AdsSupport"]["PreserveSwitchDeagle"]       = G::Vars.adsPreserveSwitchDeagle;
+    doc["AdsSupport"]["PreserveSwitchUzi"]          = G::Vars.adsPreserveSwitchUzi;
+    doc["AdsSupport"]["PreserveSwitchMac10"]        = G::Vars.adsPreserveSwitchMac10;
+    doc["AdsSupport"]["PreserveSwitchMP5"]          = G::Vars.adsPreserveSwitchMP5;
+    doc["AdsSupport"]["PreserveSwitchPumpShotgun"]  = G::Vars.adsPreserveSwitchPumpShotgun;
+    doc["AdsSupport"]["PreserveSwitchChromeShotgun"] = G::Vars.adsPreserveSwitchChromeShotgun;
+    doc["AdsSupport"]["PreserveSwitchAutoShotgun"]  = G::Vars.adsPreserveSwitchAutoShotgun;
+    doc["AdsSupport"]["PreserveSwitchSpas"]         = G::Vars.adsPreserveSwitchSpas;
+    doc["AdsSupport"]["PreserveSwitchM16A1"]        = G::Vars.adsPreserveSwitchM16A1;
+    doc["AdsSupport"]["PreserveSwitchScar"]         = G::Vars.adsPreserveSwitchScar;
+    doc["AdsSupport"]["PreserveSwitchAK47"]         = G::Vars.adsPreserveSwitchAK47;
+    doc["AdsSupport"]["PreserveSwitchSSG552"]       = G::Vars.adsPreserveSwitchSSG552;
+    doc["AdsSupport"]["PreserveSwitchHuntingRifle"] = G::Vars.adsPreserveSwitchHuntingRifle;
+    doc["AdsSupport"]["PreserveSwitchMilitarySniper"] = G::Vars.adsPreserveSwitchMilitarySniper;
+    doc["AdsSupport"]["PreserveSwitchScout"]        = G::Vars.adsPreserveSwitchScout;
+    doc["AdsSupport"]["PreserveSwitchAWP"]          = G::Vars.adsPreserveSwitchAWP;
+    doc["AdsSupport"]["PreserveSwitchM60"]          = G::Vars.adsPreserveSwitchM60;
+    doc["AdsSupport"]["PreserveSwitchGrenadeLauncher"] = G::Vars.adsPreserveSwitchGrenadeLauncher;
+    doc["AdsSupport"]["PreserveSwitchMelee"]        = G::Vars.adsPreserveSwitchMelee;
 }
 
 bool AdsSupport::ShouldHideCrosshair() const {
-    // only suppress specular when in actual depth-prepass state, not in base hybrid (DEPTH_NONE + m_isHybrid)
+    // Only hide crosshair when in actual ADS state, not in normal MIXED (ADS_NONE + m_isMixed)
     if (!IsAdsActive()) return false;
 
     int mode = G::Vars.adsHideCrosshairMode;
-    if (mode == 0) return false;   // 全局禁用深度预通道
-    if (mode == 1) return true;    // 全局启用深度预通道
+    if (mode == 0) return false;   // 全局关
+    if (mode == 1) return true;    // 全局开
 
-    // mode == 2: 自定义 per-material — 通过GetActiveMaterialSlot()动态获取当前材质
+    // mode == 2: 自定义 per-weapon — get current weapon dynamically via GetActiveWeapon()
     if (!I::EngineClient || !I::EngineClient->IsConnected() || !I::EngineClient->IsInGame()) return false;
     if (!I::ClientEntityList) return false;
     auto* pLocalEntity = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer());
@@ -2089,6 +2562,21 @@ bool AdsSupport::ShouldHideCrosshair() const {
     }
 }
 
+
+void AdsSupport::ClearCache()  {
+    m_cachedWeaponEntIdx = -1;
+    m_cachedWeaponId = -1;
+    m_cachedIsDualPistol = false;
+    m_hasAds1 = false;
+    m_hasAds2 = false;
+    m_hasAds3 = false;
+    m_hasAds4 = false;
+    m_hasMixedNormal = false;
+    m_hasMixedAds1 = false;
+    m_hasMixedAds2 = false;
+    m_hasMixedAds3 = false;
+    m_hasMixedAds4 = false;
+}
 
 
 } // namespace F

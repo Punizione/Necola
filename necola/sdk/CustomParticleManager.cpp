@@ -203,18 +203,25 @@ void CustomParticleManager::Settle() {
 }
 
 void CustomParticleManager::optionResetMuzzle(int weaponId, const std::string& muzzleName) {
-	std::vector<std::string> filteredMuzzle;
-	filteredMuzzle.push_back(muzzleName);
-	configMuzzle[weaponId] = filteredMuzzle;
+	if (muzzleName.empty()) {
+		configMuzzle.erase(weaponId);
+	} else {
+		std::vector<std::string> filteredMuzzle;
+		filteredMuzzle.push_back(muzzleName);
+		configMuzzle[weaponId] = filteredMuzzle;
+	}
 	hasChange = true;
 }
 
 
 void CustomParticleManager::optionResetTracer(int weaponId, const std::string& tracerName) {
-	std::vector<std::string> filteredTracers;
-	filteredTracers.push_back(tracerName);
-	configTracers[weaponId] = filteredTracers;
-	// std::cout << "weaponId:[{" << weaponId << "}] tracerName:[{" << tracerName << "}]" << std::endl;
+	if (tracerName.empty()) {
+		configTracers.erase(weaponId);
+	} else {
+		std::vector<std::string> filteredTracers;
+		filteredTracers.push_back(tracerName);
+		configTracers[weaponId] = filteredTracers;
+	}
 	hasChange = true;
 	
 }

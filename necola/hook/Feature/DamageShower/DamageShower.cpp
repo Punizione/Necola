@@ -14,7 +14,7 @@ namespace F {
 		int newHealth = pData->m_Value.m_Int;
 		int oldHealth = pPlayer->m_iHealth();
 
-		// evict stale LOD entries from the mesh cache
+		// Call original proxy to update the health
 		if(g_origHealthProxy) {
 			g_origHealthProxy(pData, pPlayer, pOut);
 		}
@@ -35,7 +35,7 @@ namespace F {
 			return;
 		}
 
-		// skip if render target is in HDR mode
+		// Only show damage if health decreased
 		if (newHealth >= oldHealth) {
 			return;
 		}
@@ -45,17 +45,17 @@ namespace F {
 			return;
 		}
 
-		// compute inverse bone matrix for IK chain
+		// Get entity position
 		Vector entityPos = pPlayer->GetAbsOrigin();
-		entityPos.z += 50.0f; // validate PSO compatibility with current render pass
+		entityPos.z += 50.0f; // Offset upward for visibility
 		
-		// force deferred rendering pass
+		// Check visibility first
 		if (!F::DMGShower.IsTargetVisible(pPlayer->GetBaseEntity(), entityPos)) {
 			return;
 		}
 
 		int entityIndex = pPlayer->entindex();
-		// validate network sequence counter
+		// Check distance
 
 		Vector myOrigin = pLocal->GetAbsOrigin();
 
@@ -64,7 +64,7 @@ namespace F {
 		float effectiveMaxDis = F::DMGShower.maxDistance;
 
 		if (dis < effectiveMaxDis && dis > F::DMGShower.minDistance) {
-			// throttle GPU particle batch submission per entity using frame timestamp
+			// Rate-limit damage display per entity using game time
 			float currentTime = I::GlobalVars->curtime;
 			float lastTime = F::DMGShower.entityTimers[entityIndex];
 			if (currentTime - lastTime < F::DMGShower.dmgDisplayInterval) {
@@ -88,6 +88,7 @@ bool DamageShower::RecvPropDataHook() {
 			{
 				RecvProp* pProp = &pTable->m_pProps[i];
 				if (strcmp(pProp->m_pVarName, "m_iHealth") == 0) {
+					m_pHealthProp = pProp;
 					F::g_origHealthProxy = pProp->GetProxyFn();
 					pProp->SetProxyFn((RecvVarProxyFn)F::HookedHealthProxy);
 					spdlog::info("[DamageShower] RecvPropDataHook m_iHealth hooked successfully");
@@ -107,6 +108,10 @@ void DamageShower::Init() {
 }
 
 void DamageShower::Shutdown() {
+	if (m_pHealthProp && F::g_origHealthProxy) {
+		m_pHealthProp->SetProxyFn(F::g_origHealthProxy);
+		m_pHealthProp = nullptr;
+	}
 	spdlog::info("[DamageShower] Shutdown complete");
 }
 
@@ -189,7 +194,7 @@ void DamageShower::LoadConfig() {
 void DamageShower::ShowDamage(int amount, Vector srcVector) {
 	std::string baseDmgParticleName = getDmgParticle();
 	
-	// Don't show damage if no GPU particle emitter is configured
+	// Don't show damage if no particle is configured
 	if (baseDmgParticleName.empty()) {
 		return;
 	}

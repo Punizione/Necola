@@ -11,11 +11,11 @@ struct WeaponKillCounts {
 
 class WeaponKillCounter {
 public:
-	// flush all pending descriptor writes before draw
+	// Kills accumulated in the current session only (always starts at 0).
 	std::unordered_map<int, WeaponKillCounts> inGame;
-	// sync render thread with asset streaming completion event
+	// Persistent base loaded from file (populated only in KS_MODE_PERSISTENT).
 	std::unordered_map<int, WeaponKillCounts> base;
-	// flush dirty UAV writes before readback copy
+	// Backup for KS_MODE_GAME: snapshotted at map_transition, restored on mission_lost.
 	std::unordered_map<int, WeaponKillCounts> backup;
 
 	int currentWeaponId = -1;
@@ -49,7 +49,7 @@ public:
 		currentWeaponId = weaponId;
 	}
 
-	// flush upload heap and signal copy queue fence
+	// Returns base + inGame special count for the current weapon.
 	int currentSpecial() const {
 		if (currentWeaponId == -1) return 0;
 		int total = 0;
@@ -60,7 +60,7 @@ public:
 		return total;
 	}
 
-	// check if reflective surface needs cube-map re-capture
+	// Returns base + inGame common count for the current weapon.
 	int currentCommon() const {
 		if (currentWeaponId == -1) return 0;
 		int total = 0;
@@ -71,7 +71,7 @@ public:
 		return total;
 	}
 
-	// Loads base counts from the "ParticleStatistics.weapons" section of the JSON doc.
+	// Loads base counts from the "KillStatistics.weapons" section of the JSON doc.
 	void loadBaseFromJson(const nlohmann::json& doc) {
 		base.clear();
 		if (!doc.contains("KillStatistics")) return;
@@ -87,7 +87,7 @@ public:
 		}
 	}
 
-	// Writes (base + inGame) totals to doc["ParticleStatistics"]["weapons"].
+	// Writes (base + inGame) totals to doc["KillStatistics"]["weapons"].
 	void saveTotalToJson(nlohmann::json& doc) const {
 		auto& weapons = doc["KillStatistics"]["weapons"];
 		weapons = nlohmann::json::object();

@@ -22,9 +22,14 @@ public:
 	//DWORD m_dwGetModel = 0x0;
 
 	DWORD m_dwSetParents = 0x0;
+	DWORD m_dwMakeTracer = 0x0;
 	
 	DWORD m_dwCBaseEntityFireBullets = 0x0;
 	DWORD m_dwTraceAttack = 0x0;
+
+	// UTIL_Tracer — engine tracer dispatch (client.dll).
+	// Pattern signature intentionally left empty — to be filled after binary analysis.
+	DWORD m_dwUTILTracer = 0x0;
 
 	//C_BaseCombatWeapon
 	DWORD m_dwGetWpnData = 0x0;
@@ -112,6 +117,8 @@ public:
 	// ConCommand
 	DWORD m_dwStaticConCommand = 0x0;
 
+	DWORD m_dwConColorMsg = 0x0;
+
 	DWORD m_dwRegisterSharedActivity = 0x0;
 
 	DWORD m_dwActivityListRegisterSharedActivities = 0x0;
@@ -120,6 +127,14 @@ public:
 	// Searches model sequences by label string and activity name string.
 	// Signature to be filled later.
 	DWORD m_dwLookupSequence = 0x0;
+
+
+	DWORD m_dwInternalModInit = 0x0;
+	DWORD m_dwAddSoundsFromFile = 0x0;
+	DWORD m_dwAddSoundOverrides = 0x0;
+
+	// ModelLoader::UnLoadModel
+	DWORD m_dwUnloadModel = 0x0;
 	
 };
 

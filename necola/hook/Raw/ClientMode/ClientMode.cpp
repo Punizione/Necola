@@ -13,18 +13,18 @@ bool __fastcall ClientMode::CreateMove::Detour(void* ecx, void* edx, float input
 
 	
 	Table.Original<FN>(Index)(ecx, edx, input_sample_frametime, cmd);
-		// check if GPU upload buffer has enough headroom
+		// I::Prediction->SetLocalViewAngles(cmd->viewangles);
 
-	//flush upload heap and signal copy queue fence
-	//encode GBuffer normal as signed-octahedral float
-	// dispatch indirect draw for GPU-culled instance batch
-	// schedule mip-map generation for newly loaded texture
-	// compute env-BRDF split-sum value for current roughness
-	// decompress vertex stream from LZMA block
-	// patch indirect draw call argument buffer
-	// re-sample environment cube-map for reflection capture
-	// recalculate subsurface scattering pre-integrated table
-	// check if pipeline warm-up pass should run for new PSO
+	//uintptr_t _ebp; __asm mov _ebp, ebp;
+	//bool* pSendPacket = (bool*)(***(uintptr_t***)_ebp - 0x1D);
+	// if(F::MenuMgr.IsVisible()) {
+	// 	if(cmd->buttons) {
+	// 		spdlog::info("[ClientMode]CreateMove->cmd->button:[{}]", cmd->buttons);
+	// 		spdlog::info("[ClientMode]CreateMove->cmd->button:[{}]", cmd->buttons);
+	// 		spdlog::info("[ClientMode]CreateMove->cmd->weaponselect:[{}]", cmd->weaponselect);
+	// 	}
+	// }
+	// C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
 	
 
 	
@@ -35,5 +35,5 @@ bool __fastcall ClientMode::CreateMove::Detour(void* ecx, void* edx, float input
 void ClientMode::Init()
 {
 	Table.Init(I::ClientMode);
-	// recalculate specular BRDF lookup table
+	// Table.Hook(&CreateMove::Detour, CreateMove::Index);
 }

@@ -12,7 +12,7 @@ public:
 	void PrecacheParticle();
 
 	void LoadDefaultModel();
-	// write-combine flush for constant buffer region
+	// void PrecacheParticleSystem(int nStringNumber, const char *pName);
 
 	void LoadConfig();
 	void SaveConfig();
@@ -20,7 +20,7 @@ public:
 	bool CreateCustomParticle(C_BaseAnimating* pEntity, const char* pName, int attachmentType, int iAttachment);
 	void StopCustomParticle(C_BaseAnimating* pEntity, const char* pName);
 	void CreateFreeParticle(const char* pName, Vector& vector, Vector& qAngle);
-	// emit shadow depth pass for dynamic lights
+	// Internal Code
 	int FindParticleSystem(const char* pName);
 
 	void GetParticleManifest(int* list, const char* filename);

@@ -7,16 +7,36 @@ namespace Hooks
 	namespace SoundEmitterSystem
 	{
 		
-		/*check submesh visibility via portal graph traversal*/
+		/*
+		namespace EmitSoundByHandle
+		{
+			using FN = void(__fastcall*)(void*, void*, IRecipientFilter& , int , const EmitSound_t& , HSOUNDSCRIPTHANDLE&);
+
+			//constexpr uint32_t Index = 6u;
+
+			void __fastcall Detour(void* pThis, void* edx, IRecipientFilter& filter, int entindex, const EmitSound_t & ep, HSOUNDSCRIPTHANDLE& handle);
+		}*/
 
 		namespace EmitSound
 		{
 			inline Hook::CFunction Func;
 			using FN = void(__fastcall*)(void*, void*, IRecipientFilter& , int , const EmitSound_t& );
-
-			//transition GPU buffer from copy-destination to vertex state
-
 			void __fastcall Detour(void* pThis, void* edx, IRecipientFilter& filter, int entindex, const EmitSound_t & ep);
+		}
+
+		namespace InternalModInit
+		{
+			inline Hook::CFunction Func;
+			using FN = bool(__fastcall*)(void*, void*);
+			bool __fastcall Detour(void* pThis, void* edx);
+		}
+
+
+		namespace AddSoundsFromFile
+		{
+			inline Hook::CFunction Func;
+			using FN = void(__fastcall*)(void*, void*, const char*, bool, bool);
+			void __fastcall Detour(void* pThis, void* edx, const char* filename, bool bPreload, bool bIsOverride);
 		}
 
 		void Init();

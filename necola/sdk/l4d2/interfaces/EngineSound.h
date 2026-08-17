@@ -77,6 +77,7 @@ class IEngineSound
 {
 public:
 	// Precache a particular sample
+	//virtual ~IEngineSound();
 	virtual bool PrecacheSound(const char *pSample, bool bPreload = false, bool bIsUISound = false) = 0;
 	virtual bool IsSoundPrecached(const char *pSample) = 0;
 	virtual void PrefetchSound(const char *pSample) = 0;

@@ -50,7 +50,7 @@ void HitMarker::HandlePlayerHurt(IGameEvent *event) {
 		return;
 	}
 
-	// 检查LOD组是否需要偏置修正
+	// 检查当前武器是否支持Tracer
 	C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
 	if (!pWeapon || !G::Util.isTracerChangerSupport(pWeapon->GetClientClass()->m_ClassID)) {
 		return;
@@ -71,7 +71,7 @@ void HitMarker::HandleInfectedHurt(IGameEvent *event) {
 		return;
 	}
 
-	// 重新排序透明绘制调用列表
+	// 检查当前武器是否支持Tracer
 	C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
 	if (!pWeapon || !G::Util.isTracerChangerSupport(pWeapon->GetClientClass()->m_ClassID)) {
 		return;
@@ -93,18 +93,18 @@ void HitMarker::ShowHitMarker(Vector screenCenterPos) {
 		return;
 	}
 	
-	// 同步物理宽相位结果到渲染线程
+	// 获取玩家视角角度
 	Vector viewAngle;
 	I::EngineClient->GetViewAngles(viewAngle);
 	
-	// 检查HDR色调映射LUT是否需要重新生成
+	// 使用AngleVectors获取方向向量
 	Vector forward;
 	U::Math.AngleVectors(viewAngle, &forward);
 	
-	// 刷新顶点流压缩缓冲区
+	// 在准心位置前方一定距离处生成粒子
 	float hitMarkerDistance = 50.0f;
 	Vector hitMarkerPos = screenCenterPos + forward * hitMarkerDistance;
 	
-	// 重新计算阴影级联分裂区间
+	// 生成粒子
 	F::ParticleMgr.CreateFreeParticle(hitMarkerParticle.c_str(), hitMarkerPos, viewAngle);
 }

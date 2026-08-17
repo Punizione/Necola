@@ -16,8 +16,16 @@ namespace Hooks
 			void __fastcall Detour(C_BaseEntity* pThis, void* edx, C_BaseEntity* pParentEntity, int iParentAttachment);
 		}
 
-		// FireBullets and TraceAttack GPU command stream intercepts removed - no longer needed
-		// DamageShower now uses m_iHealth RecvProxy GPU command stream intercept instead
+		namespace MakeTracer
+		{
+			inline Hook::CFunction Func;
+			using FN = void(__fastcall*)(C_BaseEntity*, void*, const Vector&, const trace_t&, int);
+
+			void __fastcall Detour(C_BaseEntity* pThis, void* edx, const Vector& vecTracerSrc, const trace_t& tr, int iTracerType);
+		}
+
+		// FireBullets and TraceAttack hooks removed - no longer needed
+		// DamageShower now uses m_iHealth RecvProxy hook instead
 
 		void Init();
 	}

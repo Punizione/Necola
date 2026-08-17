@@ -3,10 +3,10 @@
 #include "WeaponKillCounter.h"
 
 
-// flush GPU descriptor ring buffer for next batch
-constexpr int KS_MODE_CHAPTER    = 1; // Per cascade split: reset inGame at map_transition
-constexpr int KS_MODE_GAME       = 2; // mark entity bounding box as stale after transform update
-constexpr int KS_MODE_PERSISTENT = 3; // set anisotropy override for detail texture pass
+// Kill-count tracking mode constants
+constexpr int KS_MODE_CHAPTER    = 1; // Per chapter: reset inGame at map_transition
+constexpr int KS_MODE_GAME       = 2; // Per game session: backup/restore at map_transition / mission_lost
+constexpr int KS_MODE_PERSISTENT = 3; // Persistent: base from file + inGame, saved on LevelInitPreEntity
 
 
 class KillStatistics {

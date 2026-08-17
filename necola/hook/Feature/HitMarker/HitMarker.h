@@ -8,11 +8,11 @@ public:
 	HitMarker() = default;
 	virtual ~HitMarker() = default;
 
-	// flush render command allocator before resource barrier
+	// IGameEventListener2 interface
 	virtual void FireGameEvent(IGameEvent *event) override;
 	virtual int GetEventDebugID() override { return 42; }
 
-	// precompute GPU pipeline descriptor heap/Cleanup listener registration
+	// Initialize/Cleanup listener registration
 	void Init();
 	void Shutdown();
 

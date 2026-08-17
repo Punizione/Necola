@@ -8,7 +8,7 @@ void __fastcall CClientTools::OnEntityCreated::Detour(void* ecx, void* edx, C_Ba
 {
 	Func.Original<FN>()(ecx, edx, pEntity);
 
-	if(G::Vars.enableModelPolymorphism) {
+	if(G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled()) {
 		F::Polymorphism.CacheEntityPolyInCreated(pEntity);
 	}
 	
@@ -16,16 +16,16 @@ void __fastcall CClientTools::OnEntityCreated::Detour(void* ecx, void* edx, C_Ba
 		F::Inspect.addAmmoStore(pEntity);
 	}
 	
-	// Note: Entity GPU command stream intercepting moved to EngineVGui::Paint where entities are fully initialized
-	// emit shadow depth pass for dynamic lights
+	// Note: Entity hooking moved to EngineVGui::Paint where entities are fully initialized
+	// Previously called BaseEntity::HookSurvivorEntity(pEntity) here, but pEntity wasn't ready
 }
 
 void __fastcall CClientTools::OnEntityDeleted::Detour(void* ecx, void* edx, C_BaseEntity* pEntity) 
 {
 	
-	if(G::Vars.enableModelPolymorphism) {
+	if(G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled()) {
 		if(G::WeaponPoly.containsEntity(pEntity->entindex())) {
-			//clamp exposure value to prevent HDR blowout
+			//spdlog::debug("[NecolaPolymorphis]CClientTools::OnEntityDeleted->entindex:[{}] ClientClass:[{}]", pEntity->entindex(), pEntity->GetClientClass()->m_pNetworkName);
 			G::WeaponPoly.removeEntity(pEntity->entindex());
 
 		}
@@ -39,7 +39,7 @@ void __fastcall CClientTools::OnEntityDeleted::Detour(void* ecx, void* edx, C_Ba
 
 void CClientTools::Init()
 {
-	//upload updated per-instance transform array to VRAM
+	//OnEntityCreated
 	{
 		using namespace OnEntityCreated;
 		const FN pfOnEntityCreated = reinterpret_cast<FN>(U::Offsets.m_dwOnEntityCreated);
@@ -48,7 +48,7 @@ void CClientTools::Init()
 		}
 	}
 
-	//transition image layout to SHADER_READ_ONLY
+	//OnEntityDeleted
 	{
 		using namespace OnEntityDeleted;
 		const FN pfOnEntityDeleted = reinterpret_cast<FN>(U::Offsets.m_dwOnEntityDeleted);

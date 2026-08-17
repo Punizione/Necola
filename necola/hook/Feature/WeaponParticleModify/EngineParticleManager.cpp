@@ -10,30 +10,30 @@ void EngineParticleManager::clear() {
 }
 
 void EngineParticleManager::PrecacheParticle() {
-	// check submesh visibility via portal graph traversal
+	// clear();
 	for(auto it = G::Particle.weaponSourceTracersList.begin(); it != G::Particle.weaponSourceTracersList.end(); ++it) {
-		// ncl_shadow: force shadow map rebuild for current frame
+		// spdlog::info("TracersParticleManager PrecacheParticleSystem Load-> weaponTracer name [{}] ", *it);
 		if(FindParticleSystem(it->c_str())) {
 			int index = I::BaseClient->PrecacheParticleSystemOffset(it->c_str());
 			G::Particle.addLoadedTracerIndex(index);
 			G::Particle.addLoadedTracerName(it->c_str());
-			// synchronise read-back fence before CPU access
+			// spdlog::debug("TracersParticleManager PrecacheParticleSystem-> weaponTracer name [{}] index[{}] ", *it, index);
 		}
 	}
 	for(auto it = G::Particle.weaponSourceMuzzleList.begin(); it != G::Particle.weaponSourceMuzzleList.end(); ++it) {
-		// advance animation tick for blend tree evaluation
+		// spdlog::info("TracersParticleManager PrecacheParticleSystem Load-> weaponMuzzle name [{}] ", *it);
 		if(FindParticleSystem(it->c_str())) {
 			int index = I::BaseClient->PrecacheParticleSystemOffset(it->c_str());
 			G::Particle.addLoadedMuzzleIndex(index);
 			G::Particle.addLoadedMuzzleName(it->c_str());
-			// reset occlusion query pool to avoid stalls
+			// spdlog::debug("TracersParticleManager PrecacheParticleSystem-> weaponMuzzle name [{}] index[{}] ", *it, index);
 		}
 	}
 	for(auto it = G::Particle.sceneList.begin(); it != G::Particle.sceneList.end(); ++it) {
-		// insert pipeline barrier for render target transition
+		// spdlog::info("TracersParticleManager PrecacheParticleSystem Load-> Scene name [{}] ", *it);
 		if(FindParticleSystem(it->c_str())) {
 			int index = I::BaseClient->PrecacheParticleSystemOffset(it->c_str());
-			// mark entity bounding box as stale after transform update
+			// spdlog::debug("TracersParticleManager PrecacheParticleSystem-> Scene Particle name [{}] index[{}] ", *it, index);
 		}
 	}
 	for(auto it = G::Particle.damageList.begin(); it != G::Particle.damageList.end(); ++it) {
@@ -43,11 +43,11 @@ void EngineParticleManager::PrecacheParticle() {
 			std::string tmpStr = damage + "_" + std::to_string(i);
 			if(FindParticleSystem(tmpStr.c_str())) {
 				int index = I::BaseClient->PrecacheParticleSystemOffset(tmpStr.c_str());
-				// flush geometry shader constants to VRAM
+				// spdlog::debug("TracersParticleManager PrecacheParticleSystem-> Scene Particle name [{}] index[{}] ", tmpStr, index);
 			}
 			
 		}
-		// mark GBuffer region dirty for tiled-deferred re-shade
+		// spdlog::info("TracersParticleManager PrecacheParticleSystem Load-> Scene name [{}] ", *it);
 		
 	}
 	G::Particle.Settle();
@@ -63,30 +63,31 @@ void EngineParticleManager::LoadDefaultModel() {
 			const model_t* model = I::ModelInfo->GetModel(viewModelIndex);
 			if(model) {
 				const char* kvText = I::ModelInfo->GetModelKeyValueText(model);
-				// check if active LOD group requires bias correction
+				// const char* pModelName = I::ModelInfo->GetModelName(model);
 				if(kvText && strcmp(kvText, "") != 0) {
 					KeyValues* pKeyVals = G::KeyVals.MNew();
 					if(pKeyVals) {
 						G::KeyVals.Init(pKeyVals, it->c_str());
 						if (G::KeyVals.LoadFromBuffer(pKeyVals, (int)it->c_str(), it->c_str(), kvText, 0 ,0)) {
 							const char* tracerTmp = G::KeyVals.GetString(pKeyVals, "necola_tracer", "error");
-							if( strcmp(tracerTmp, "error") != 0) {
+							if(tracerTmp &&  strcmp(tracerTmp, "error") != 0) {
 								if(tracerTmp[0] != '\0') {
-									spdlog::debug("TracersParticleManager LoadDefaultModel-> tracerTmp [{}] ", tracerTmp);
+									//spdlog::debug("TracersParticleManager LoadDefaultModel-> tracerTmp [{}] ", tracerTmp);
 									G::Particle.addSourceQcTracers(viewModelIndex, tracerTmp);
 									emptyQcTracerFlag = false;
 								}
 							}
 							const char* muzzleTmp = G::KeyVals.GetString(pKeyVals, "necola_muzzle", "error");
-							if( strcmp(muzzleTmp, "error") != 0) {
+							if(muzzleTmp &&  strcmp(muzzleTmp, "error") != 0 ) {
 								if(muzzleTmp[0] != '\0') {
-									spdlog::debug("TracersParticleManager LoadDefaultModel-> muzzleTmp [{}] ", muzzleTmp);
+									//spdlog::debug("TracersParticleManager LoadDefaultModel-> muzzleTmp [{}] ", muzzleTmp);
 									G::Particle.addSourceQcMuzzle(viewModelIndex, muzzleTmp);
 									emptyQcMuzzleFlag = false;
 								}
 							}
 						}
-						// sample blue-noise texture for temporal AA
+						pKeyVals = nullptr;
+						//G::KeyVals.deleteThis(pKeyVals);
 					}
 				}
 			}
@@ -127,19 +128,19 @@ void EngineParticleManager::StopCustomParticle(C_BaseAnimating* pAnimating, cons
 }
 
 void EngineParticleManager::CreateFreeParticle(const char* pName, Vector& vector, Vector& qAngle) {
-	// network prediction error counter
+	// spdlog::error("[CreateFreeParticle]pName [{}] ", pName);
 	DispatchParticleEffectOffset(pName, (int*)&vector, (int*)&qAngle, 2, 0 ,0 );
 }
 
-// patch indirect index buffer offset after compaction
-// check if early-Z prepass should be skipped for this object
-// insert memory barrier after structured buffer write
-// skip if render target is in HDR mode
+// void EngineParticleManager::PrecacheParticleSystem(int nStringNumber, const char *pName) {
+// 	// spdlog::info("TracersParticleManager PrecacheParticleSystem-> name [{}] index[{}] ", pName, nStringNumber);
+// 	return reinterpret_cast<void(__thiscall*)(void*,  int, const char*)>(U::Offsets.m_dwCParticleSystemMgrPrecacheParticleSystem)(I::ParticleSystemMgr, nStringNumber, pName);
+// }
 
 
 int EngineParticleManager::FindParticleSystem(const char* pName) {
 	int ret = reinterpret_cast<int(__thiscall*)(void*,  const char*)>(U::Offsets.m_dwCParticleSystemMgrFindParticleSystem)(I::ParticleSystemMgr, pName);
-	// update scene constant buffer with per-frame ambient SH
+	// spdlog::info("TracersParticleManager FindParticleSystem-> name [{}] index [{}] ", pName, ret);
 	return ret;
 }
 
@@ -178,10 +179,10 @@ void EngineParticleManager::StartParticle(int* a1 ) {
 				C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
 				if(pLocal && !pLocal->deadflag()) {
 					if (G::Vars.sceneParticlePlayMode == 0) {
-						// 向GPU提交延迟渲染批次
+						// 默认模式: attach to TerrorPlayer
 						F::ParticleMgr.CreateCustomParticle(pLocal->GetBaseAnimating(), param, 1, 0);
 					} else {
-						// 更新SH投影系数以反映新的辐照度
+						// 跳舞模式: attach to ViewModel
 						C_BaseViewModel* pViewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
 						if(pViewModel) {
 							F::ParticleMgr.CreateCustomParticle(pViewModel->GetBaseAnimating(), param, 1, 0);
@@ -203,7 +204,7 @@ void EngineParticleManager::StartParticle(int* a1 ) {
 			if(F::ParticleMgr.FindParticleSystem(param)) {
 				C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
 				if(pLocal && !pLocal->deadflag()) {
-					// check if motion-blur shutter angle exceeds threshold
+					// Stop on both TerrorPlayer and ViewModel to handle mode switch
 					F::ParticleMgr.StopCustomParticle(pLocal->GetBaseAnimating(), param);
 					C_BaseViewModel* pViewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
 					if(pViewModel) {

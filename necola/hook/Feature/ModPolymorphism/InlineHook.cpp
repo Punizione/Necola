@@ -2,7 +2,8 @@
 
 #include <spdlog/spdlog.h>
 
-/*namespace F {
+/*
+namespace F {
 
 	const DWORD InlineHook::MELEE_TARGET_OFFSET = 0x1A1;  // 0x102264A1 - 0x10226300
 	const DWORD InlineHook::MELEE_RETURN_OFFSET = 0x1AA;  // 0x102264A7 - 0x10226300
@@ -243,4 +244,6 @@
 		}
 	}
 
-}*/
+}
+
+*/

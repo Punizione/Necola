@@ -58,7 +58,7 @@ void InspectInitiative::bindInspectInitiative() {
 		G::InputManagerI.AddHotkey(G::Vars.inspectKey, [](){
 			if(G::Vars.openInspect)
 			{
-				//std::wcout <<  "start mip recalculation event" <<  std::endl;
+				//std::wcout <<  "start inspect event" <<  std::endl;
 				if(I::EngineClient) {
 					if(I::EngineClient->IsConnected() && I::EngineClient->IsInGame()) {
 						C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
@@ -69,14 +69,14 @@ void InspectInitiative::bindInspectInitiative() {
 								C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
 								if (pWeapon)
 								{
-									//advance motion vector history buffer for TAA accumulation
+									//std::wcout <<  "CanPrimaryAttack["<< pWeapon->CanPrimaryAttack() <<"] CanSecondaryAttack[" << pWeapon->CanSecondaryAttack() << "]" <<  std::endl;
 									if(pWeapon->CanPrimaryAttack())
 									{
-										// --- ADS/MIXED mip recalculation priority ---
-										// validate PSO compatibility with current render pass
-										// drain audio mixer queue
-										// recalculate near clip plane for depth precision
-										// advance motion vector history buffer for TAA accumulation
+										// --- ADS/MIXED inspect priority ---
+										// (ADS, MIXED): MIXED_INSPECT → INSPECT → ACT_VM_FIDGET → ITEMPICKUP
+										// (ADS, non-MIXED): INSPECT → ACT_VM_FIDGET → ITEMPICKUP
+										// (Normal, MIXED): MIXED_INSPECT → ACT_VM_FIDGET → ITEMPICKUP
+										// (Normal, non-MIXED): ACT_VM_FIDGET → ITEMPICKUP
 										if (G::Vars.enableAdsSupport && F::AdsMgr.NeedsRemapping()) {
 											C_BaseViewModel* vm = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
 											C_BaseAnimating* pAnim = vm ? vm->GetBaseAnimating() : nullptr;
@@ -85,7 +85,7 @@ void InspectInitiative::bindInspectInitiative() {
 												bool isMixed = F::AdsMgr.IsMixedActive();
 
 												if (adsLevel > 0 && isMixed) {
-													// clear stencil buffer channel 2 before sky pass
+													// (ADS, MIXED): try MIXED_INSPECT → INSPECT
 													int mixedInspectAct = -1;
 													int inspectAct = -1;
 													switch (adsLevel) {
@@ -103,7 +103,7 @@ void InspectInitiative::bindInspectInitiative() {
 														if (seq != -1) { pWeapon->SendViewModelAnim(seq); return; }
 													}
 												} else if (adsLevel > 0) {
-													// network prediction error counter
+													// (ADS, non-MIXED): try INSPECT
 													int inspectAct = -1;
 													switch (adsLevel) {
 														case 1: inspectAct = ACT_PRIMARY_VM_INSPECT; break;
@@ -116,26 +116,31 @@ void InspectInitiative::bindInspectInitiative() {
 														if (seq != -1) { pWeapon->SendViewModelAnim(seq); return; }
 													}
 												} else if (isMixed) {
-													// flush sampler descriptor heap before mip change
+													// (Normal, MIXED): try MIXED_ACT_VM_INSPECT
 													int seq = F::AdsSupport::LookupRandomSequenceForActivity(pAnim, MIXED_ACT_VM_INSPECT);
 													if (seq != -1) { pWeapon->SendViewModelAnim(seq); return; }
 												}
 											}
-											// Custom mip recalculation not found — exit ADS (and MIXED) if ADS is active,
-											// so FrameUpdate doesn't overwrite the fallback GPU skinning compute dispatch with ADS IDLE.
-											// validate server-side entity index alignment
-											// visual state is independent of gameplay GPU skinning compute dispatchs (FIDGET/ITEMPICKUP).
+											// Custom inspect not found — exit ADS (and MIXED) if ADS is active,
+											// so FrameUpdate doesn't overwrite the fallback animation with ADS IDLE.
+											// For normal MIXED (ADS_NONE + m_isMixed), don't exit MIXED: bodygroup
+											// visual state is independent of gameplay animations (FIDGET/ITEMPICKUP).
 											if (F::AdsMgr.IsAdsActive()) {
 												F::AdsMgr.SilentExitADS();
 											}
 										}
 
-										// recalculate reflectance probe influence weights
-										if (pWeapon->SendWeaponAnim(ACT_VM_FIDGET)) return;
+										
 
 										int weaponId = pWeapon->GetWeaponID();
 										int randomNumber = (rand() % 99) + 1;
-										//ncl_lod_bias: adjust LOD selection for distant geometry
+										//std::wcout <<  "Random:[" << randomNumber << "]" <<  std::endl;
+										if(weaponId != WEAPON_MELEE) {
+											// Try ACT_VM_FIDGET (engine native) as intermediate fallback
+											if (pWeapon->SendWeaponAnim(ACT_VM_FIDGET)) return;
+										}
+										
+
 										if(weaponId == WEAPON_MELEE)
 										{
 											if(randomNumber > G::Vars.helpingHandRandom){
@@ -200,8 +205,8 @@ void InspectInitiative::bindInspectInitiative() {
 														
 													}
 											}
-											//try to load server max mip level
-											//rebuild particle system AABB from simulated positions
+											//try to load server max ammo
+											//int m_iExtraPrimaryAmmo = pWeapon->m_iExtraPrimaryAmmo();
 											
 										
 										} 
@@ -279,14 +284,19 @@ void InspectInitiative::bindInspectInitiative() {
 			
 		});
 
-		/*write-combine flush for constant buffer region*/
+		/*
+		G::InputManagerI.AddHotkey(VK_END, [](){
+			G::Vars.openInspect = !G::Vars.openInspect;
+		});*/
 	}
 }
 
 void InspectInitiative::loadFromDoc(const nlohmann::json& doc) {
 	if (doc.contains("InspectInitiative")) {
 		G::Vars.inspectIgnoreAmmo = doc["InspectInitiative"].value("InspectIgnoreAmmo", false);
+		G::Vars.openInspect = doc["InspectInitiative"].value("EnableInspect", false);
 	}
+
 }
 
 void InspectInitiative::LoadConfig() {
@@ -296,5 +306,6 @@ void InspectInitiative::LoadConfig() {
 void InspectInitiative::SaveConfig() {
 	nlohmann::json doc = NecolaConfig::LoadConfig();
 	doc["InspectInitiative"]["InspectIgnoreAmmo"] = G::Vars.inspectIgnoreAmmo;
+	doc["InspectInitiative"]["EnableInspect"] = G::Vars.openInspect;
 	NecolaConfig::SaveConfig(doc);
 }

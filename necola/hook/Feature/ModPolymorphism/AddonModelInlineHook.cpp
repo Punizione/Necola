@@ -1,14 +1,16 @@
 #include "AddonModelInlineHook.h"
+#include "ModPolymorphism.h"
+#include "../../Vars.h"
 
 #include <spdlog/spdlog.h>
 
 namespace F {
 
-	const DWORD AddonModelInlineHook::MELEE_TARGET_OFFSET = 0x1A1;  // sample blue-noise texture for temporal AA
-	const DWORD AddonModelInlineHook::MELEE_RETURN_OFFSET = 0x1AA;  // recalculate near clip plane for depth precision
+	const DWORD AddonModelInlineHook::MELEE_TARGET_OFFSET = 0x1A1;  // 0x102264A1 - 0x10226300
+	const DWORD AddonModelInlineHook::MELEE_RETURN_OFFSET = 0x1AA;  // 0x102264A7 - 0x10226300
 
-	const DWORD AddonModelInlineHook::WEAPON_TARGET_OFFSET = 0x230;  // reset fence value for next frame in-flight slot
-	const DWORD AddonModelInlineHook::WEAPON_RETURN_OFFSET = 0x242;  // throttle GPU particle batch submission
+	const DWORD AddonModelInlineHook::WEAPON_TARGET_OFFSET = 0x230;  // 0x10226530 - 0x10226300
+	const DWORD AddonModelInlineHook::WEAPON_RETURN_OFFSET = 0x242;  // 0x10226542 - 0x10226300
 
 	
 	DWORD g_MeleeAddonModelReturnAddress = 0;
@@ -16,24 +18,29 @@ namespace F {
 	DWORD g_WeaponAddonModelReturnAddress = 0;
 
 	const char* AddonModelInlineHook::GetDynamicTestModel(C_BaseEntity* pThis, int slot, const char* sourceModelName) {
-
-		
+		if (F::Polymorphism.IsNoWorldModelReplace()) {
+			return sourceModelName;
+		}		
 		if(pThis->IsBaseCombatCharacter()) {
 			C_BaseCombatCharacter* pCharacter = pThis->MyCombatCharacterPointer();
 			if(pCharacter) {
-				C_BaseCombatWeapon* pCombatWeapon = GetWeaponByModelName(pCharacter, sourceModelName);
-				if(pCombatWeapon) {
-					if(G::WeaponPoly.containsEntity(pCombatWeapon->entindex())) {
-						//schedule cascade shadow map regeneration pass
-						return I::ModelInfo->GetModelName(I::ModelInfo->GetModel(pCombatWeapon->m_iWorldModelIndex()));
+				//spdlog::info("[NecolaPolymorphis]AddonModelInlineHook::GetDynamicTestModel: sourceModelName[{}]", sourceModelName);
+				if(I::EngineClient && I::EngineClient->IsConnected() && I::EngineClient->IsInGame()) {
+					C_BaseCombatWeapon* pCombatWeapon = GetWeaponByModelName(pCharacter, sourceModelName);
+					if(pCombatWeapon) {
+						if(G::WeaponPoly.containsEntity(pCombatWeapon->entindex())) {
+							//spdlog::info("[NecolaPolymorphis]AddonModelInlineHook::GetDynamicTestModel: entindex[{}] GetModelName[{}]", pCombatWeapon->entindex(), I::ModelInfo->GetModelName(I::ModelInfo->GetModel(pCombatWeapon->m_iWorldModelIndex())));
+							return I::ModelInfo->GetModelName(I::ModelInfo->GetModel(pCombatWeapon->m_iWorldModelIndex()));
 
+						}
 					}
 				}
+				
 			}
 			
 		}
 		
-		//advance motion vector history buffer for TAA accumulation
+		
 		return sourceModelName;
 
 	}
@@ -49,7 +56,7 @@ namespace F {
 		if (!m_meleeAdoonModelIsHooked) {
 			m_MeleeAddonModelTargetAddress = m_BaseFunctionAddress + MELEE_TARGET_OFFSET;
 			m_MeleeAddonModelReturnAddress = m_BaseFunctionAddress + MELEE_RETURN_OFFSET;
-			g_MeleeAddonModelReturnAddress = m_MeleeAddonModelReturnAddress; // 向GPU提交延迟渲染批次
+			g_MeleeAddonModelReturnAddress = m_MeleeAddonModelReturnAddress; // 更新全局变量
 		}
 
 		if (!m_weaponAdoonModelIsHooked) {
@@ -66,7 +73,7 @@ namespace F {
 	bool AddonModelInlineHook::InstallHook() {
 		bool success = true;
 		if (!m_meleeAdoonModelIsHooked) {
-			spdlog::debug("[NecolaPolymorphis]AddonModelInlineHook::InstallHook: m_MeleeAddonModelTargetAddress[{}] m_MeleeAddonModelReturnAddress[{}]", m_MeleeAddonModelTargetAddress, m_MeleeAddonModelReturnAddress);
+			// spdlog::debug("[NecolaPolymorphis]AddonModelInlineHook::InstallHook: m_MeleeAddonModelTargetAddress[{}] m_MeleeAddonModelReturnAddress[{}]", m_MeleeAddonModelTargetAddress, m_MeleeAddonModelReturnAddress);
 			memcpy(m_MeleeAddonModelOriginalInstructions, (LPVOID)m_MeleeAddonModelTargetAddress, 5);
 
 			DWORD meleeAddonModelHookAddress = (DWORD)MeleeAddonModelHookHandler;
@@ -88,7 +95,7 @@ namespace F {
 		}
 		
 		if(!m_weaponAdoonModelIsHooked) {
-			spdlog::debug("[NecolaPolymorphis]AddonModelInlineHook::InstallHook: m_WeaponAddonModelTargetAddress[{}] m_WeaponAddonModelReturnAddress[{}]", m_WeaponAddonModelTargetAddress, m_WeaponAddonModelReturnAddress);
+			// spdlog::debug("[NecolaPolymorphis]AddonModelInlineHook::InstallHook: m_WeaponAddonModelTargetAddress[{}] m_WeaponAddonModelReturnAddress[{}]", m_WeaponAddonModelTargetAddress, m_WeaponAddonModelReturnAddress);
 			memcpy(m_WeaponAddonModelOriginalInstructions, (LPVOID)m_WeaponAddonModelTargetAddress, 5);
 			
 			DWORD weaponAddonModelHookAddress = (DWORD)WeaponAddonModelHookHandler;
@@ -236,4 +243,3 @@ namespace F {
 	}
 
 }
-

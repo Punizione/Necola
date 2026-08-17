@@ -34,7 +34,8 @@ public:
 	//int getWeaponIDByItemName(const char* itemName);
 	int getWeaponIDByWeaponName(const char* itemName);
 	int entityClassID2WeaponID(int EntClassID);
-	const char* convertToNecolaModelName(const char* sourceModelName, int poly);
+	std::string convertToNecolaModelName(const char* sourceModelName, int poly);
+	std::string stripNclSuffix(const char* modelName);
 	void convertNecolaToSzName(const char* modelname, const char* szNameTmp, char* insertBuffer);
 	std::string convertFilenameWithRegex(const char* pFilename);
 
@@ -46,16 +47,19 @@ public:
 	const char* getWeaponTracerTypeName(int weaponClassId);
 
 	bool isSequenceModiferWeapon(int weaponID);
+	bool IsSequenceModifyEnabledForWeapon(int weaponID);
 	int getDefaultActivityBySequence(int weaponID, int sequence);
 	bool isNecolaActivity(int activity);
+	bool IsDeployActivity(int activity);
 
 
 	bool isParticleCustomWeaponFireSoundSample(const char* pSample);
-	int getNecolaWeaponIDWithSample(const char* pSample);
 
 	int fastRandomPick(int a, int b);
 
 	bool isInfected(int classId);
+
+	bool IsReloadOrMeleeActivity(int activity);
 
 
 	const char* COUNTER_FIRST_COMMONS = "cl_glow_survivor_health_crit_colorblind_b";
@@ -70,6 +74,8 @@ public:
 	const char* STATU_HEALTHCOLOR 		= "cl_glow_survivor_health_low_colorblind_g";
 	const char* STATU_AMMO 				= "cl_glow_survivor_health_med_colorblind_b";
 
+	const char* STATU_TIME 				= "cl_glow_survivor_health_med_colorblind_g";
+	const char* STATU_TIME_CUR 			= "cl_glow_survivor_health_med_colorblind_r";
 
 
 	// OLD
@@ -112,5 +118,4 @@ public:
 };
 
 namespace G { inline CGlobal_GameUtil Util; }
-
 

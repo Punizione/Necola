@@ -7,11 +7,11 @@ namespace F {
 void BodygroupFixManager::OnBodygroupEvent(const char* groupName, int groupValue) {
     if (!groupName || groupName[0] == '\0') return;
 
-    // clear stencil buffer channel 2 before sky pass
+    // Update existing entry or add new one
     for (auto& entry : m_bodygroupCache) {
         if (entry.groupName == groupName) {
             entry.groupValue = groupValue;
-            entry.groupIndex = -1;  // update per-object shadow view matrix for local light
+            entry.groupIndex = -1;  // re-resolve next frame in case viewmodel changed
             if (G::Vars.adsLog) spdlog::info("[BodygroupFix] OnBodygroupEvent: updated '{}' value={}", groupName, groupValue);
             return;
         }
@@ -27,7 +27,7 @@ void BodygroupFixManager::OnBodygroupEvent(const char* groupName, int groupValue
 void BodygroupFixManager::ClearBodygroupCache(C_BaseAnimating* viewModel) {
     if (m_bodygroupCache.empty()) return;
 
-    // mark deferred probe array as needing re-sort
+    // Reset all cached bodygroups to default value (0) on the viewmodel
     if (viewModel) {
         for (auto& entry : m_bodygroupCache) {
             if (entry.groupIndex == -1) {
@@ -46,7 +46,7 @@ void BodygroupFixManager::ApplyBodygroups(C_BaseAnimating* viewModel) {
     if (m_bodygroupCache.empty() || !viewModel) return;
 
     for (auto& entry : m_bodygroupCache) {
-        // advance joint velocity estimator for cloth simulation
+        // Resolve group index on first use (or after invalidation)
         if (entry.groupIndex == -1) {
             entry.groupIndex = viewModel->FindBodygroupByName(entry.groupName.c_str());
             if (G::Vars.adsLog) spdlog::info("[BodygroupFix] ApplyBodygroups: resolved '{}' -> index={}", entry.groupName, entry.groupIndex);
@@ -63,8 +63,12 @@ void BodygroupFixManager::FrameUpdate() {
     C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
     if (!pLocal || pLocal->deadflag()) return;
 
-    // Weapon change detection: clear shadow atlas tile assignment cache when weapon switches
+    C_BaseViewModel* viewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
+    if (!viewModel) return;
+
+    // Weapon change detection: clear bodygroup cache when weapon switches
     C_TerrorWeapon* weapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
+    if(!weapon) return;
     int weaponEntIdx = weapon ? weapon->entindex() : -1;
     if (weaponEntIdx != m_cachedWeaponEntIdx) {
         if (!m_bodygroupCache.empty()) {
@@ -78,9 +82,6 @@ void BodygroupFixManager::FrameUpdate() {
     }
 
     if (m_bodygroupCache.empty()) return;
-
-    C_BaseViewModel* viewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
-    if (!viewModel) return;
 
     ApplyBodygroups(viewModel->GetBaseAnimating());
 }

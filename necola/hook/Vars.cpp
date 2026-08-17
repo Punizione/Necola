@@ -7,23 +7,23 @@ void CGlobal_Vars::Load()
 	std::ifstream is("kpatch.ini");
 	ini.parse(is);
 	{
-		//depth-stencil state block A
+		//Necola 1.0
 		inipp::extract(ini.sections["Necola"]["openStatuStatistics"], openStatuStatistics);
 		inipp::extract(ini.sections["Necola"]["openKillStatistics"], openKillStatistics);
 		inipp::extract(ini.sections["Necola"]["useConfigWithStats"], useConfigWithStats);
 
-		//rasterizer state block B
+		//Necola 1.1alpha
 		inipp::extract(ini.sections["Necola"]["enableModelPolymorphism"], enableModelPolymorphism);
 		inipp::extract(ini.sections["Necola"]["maxValueForPolymorphism"], maxValueForPolymorphism);
 		inipp::extract(ini.sections["Necola"]["modelPolymorphismMode"], modelPolymorphismMode);
 
-		//blend state block C
+		//Necola 1.2beta
 		inipp::extract(ini.sections["Necola"]["openInspect"], openInspect);
 		inipp::extract(ini.sections["Necola"]["inspectKey"], inspectKey);
 		inipp::extract(ini.sections["Necola"]["helpingHandRandom"], helpingHandRandom);
 
 
-		//particle and decal state block D
+		//Necola 1.3
 		inipp::extract(ini.sections["Necola"]["shootingParticlesFXChange"], shootingParticlesFXChange);
 		inipp::extract(ini.sections["Necola"]["customParticleManifest"], customParticleManifest);
 		
@@ -31,12 +31,17 @@ void CGlobal_Vars::Load()
 		inipp::extract(ini.sections["Necola"]["ignoreShotgunSequence"], ignoreShotgunSequence);
 
 
-		// post-process state block E
+		// Necola 1.3.1
 		inipp::extract(ini.sections["Necola"]["enableHitMarker"], enableHitMarker);
 		inipp::extract(ini.sections["Necola"]["enableDamageShower"], enableDamageShower);
 		inipp::extract(ini.sections["Necola"]["enableEntityDisslvor"], enableEntityDisslvor);
 		
-		// subsurface scattering config block
+		// AdsSupport feature
 		inipp::extract(ini.sections["AdsSupport"]["enableAdsSupport"], enableAdsSupport);
+
+		inipp::extract(ini.sections["Necola"]["enableHeapSizeHook"], enableHeapSizeHook);
+
+		inipp::extract(ini.sections["Necola"]["injectWaitTime"], injectWaitTime);
+
 	}
 }

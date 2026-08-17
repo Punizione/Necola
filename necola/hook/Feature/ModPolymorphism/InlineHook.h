@@ -7,7 +7,8 @@
 
 
 
-/*namespace F { 
+/*
+namespace F { 
 	class InlineHook {
 	private:
 
@@ -61,4 +62,6 @@
 
 
 	inline InlineHook AddonModelInlineHook; 
-}*/
+}
+
+*/

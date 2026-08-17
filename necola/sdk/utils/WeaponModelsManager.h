@@ -23,10 +23,6 @@ private:
 	using PolymorphisModelIndex = std::unordered_map<int, int>;
 	using SourceModelIndexPolymorphis = std::unordered_map<int, PolymorphisModelIndex>;
 
-	//Source Model Name -> (Polymorphis Number,  Necola Model Name)
-	//using PolymorphisModelNameIndex = std::unordered_map<int, int>;
-
-
 	//User Polymorphis PreCache -> (WEAPON_ID, Polymorphis Number)
 	using WeaponPolymorphisPrecache = std::unordered_map<int, int>;
 	using UserPolymorphisPrecache = std::unordered_map<int, WeaponPolymorphisPrecache>;
@@ -38,19 +34,21 @@ private:
 	using PolymorphisSoundIndex = std::unordered_map<int, int>;
 	using SourceSoundIndexPolymorphis = std::unordered_map<int, PolymorphisSoundIndex>;
 
-
-	//
-
 public:
 	WeaponPolymorphisCount weaponPolymorphisCount;
 	EntityPolymorphis entityPolymorphis;
+	SourceModelIndexPolymorphis sourceModelIndexPolymorphis;
+	std::unordered_map<std::string, std::vector<int>> ammoModelPolyMap;
 
 private:
 
-	SourceModelIndexPolymorphis sourceModelIndexPolymorphis;
 	UserPolymorphisPrecache userPolymorphisPrecache;
 	WeaponModelMap weaponModelMap;
-	
+
+	// Chapter random mode: fixed poly selection per weapon for current chapter
+	// WEAPON_ID -> fixed poly number
+	std::unordered_map<int, int> chapterRandomSelections;
+
 public:
 	WeaponModelsManager() {
 		std::srand(static_cast<unsigned int>(std::time(nullptr)));
@@ -60,7 +58,7 @@ public:
 	void addSourceModel(int weaponId, const std::string& modelName) {
 		weaponModelMap[weaponId].push_back(modelName);
 	}
-	
+
 
 	bool initializeFromJson(const json& jsonData);
 	bool initializeFromJsonFile(const std::string& filename);
@@ -69,6 +67,11 @@ public:
 	//weaponID -> poly
 	bool hasPolymorphis(int weaponId);
 	int selectPolymorphism(int weaponId);
+
+	// chapter random mode support
+	void resetChapterRandomSelections();
+	int selectPolymorphismChapterMode(int weaponId);
+	void updateChapterSelection(int weaponId, int poly);
 
 	// entity -> poly
 	void addEntity(int entityId, int poly);
@@ -92,16 +95,16 @@ public:
 	const std::vector<std::string>& getModelNames(int weaponId);
 
 
-	// precache 
+	// precache
 	bool hasPrecache(int playerEntityId, int weaponId);
 	void addPrecache(int playerEntityId, int weaponId, int poly);
 	int popPrecache(int playerEntityId, int weaponId);
 	void clearPrecache();
-	
+
 	void clear();
-	
+
 	json toJson() const;
-	
+
 	bool saveToJsonFile(const std::string& filename, bool prettyPrint = false) const;
 
 	int rand_int(int min, int max) {
@@ -109,9 +112,7 @@ public:
 	    std::uniform_int_distribution<int> dist(min, max);
 	    return dist(engine);
 	}
-	
-	// èŽ·å–å†…éƒ¨æ•°æ®ç»“æž„çš„å¼•ç”?
-	//const WeaponPolyMap& getData() const { return weaponModels; }
+
 
 	void initSourceModelName() {
 		//pistol
@@ -178,6 +179,7 @@ public:
 		addSourceModel(15, "models/w_models/weapons/w_eq_painpills.mdl");
 
 		//gascan
+		/*
 		addSourceModel(16, "models/props_junk/dieselcan.mdl");
 		addSourceModel(16, "models/props_junk/gascan001a.mdl");
 		addSourceModel(16, "models/props_unique/wooden_barricade_gascans.mdl");
@@ -187,7 +189,7 @@ public:
 
 		//oxygen tank
 		addSourceModel(18, "models/props_equipment/oxygentank01.mdl");
-
+		*/
 		//chainsaw
 		addSourceModel(20, "models/weapons/melee/v_chainsaw.mdl");
 		addSourceModel(20, "models/weapons/melee/w_chainsaw.mdl");
@@ -212,7 +214,7 @@ public:
 		//ak47
 		addSourceModel(26, "models/v_models/v_rifle_ak47.mdl");
 		addSourceModel(26, "models/w_models/weapons/w_rifle_ak47.mdl");
-
+		/*
 		//cola
 		addSourceModel(27, "models/v_models/v_cola.mdl");
 		addSourceModel(27, "models/w_models/weapons/w_cola.mdl");
@@ -223,16 +225,20 @@ public:
 
 		//firework
 		addSourceModel(29, "models/props_junk/explosive_box001.mdl");
-
+		*/
 		//upgradpack incendiary
 		addSourceModel(30, "models/v_models/v_incendiary_ammopack.mdl");
 		addSourceModel(30, "models/w_models/weapons/w_eq_incendiary_ammopack.mdl");
-		addSourceModel(30, "models/props/terror/incendiary_ammo.mdl");
 
 		//upgradpack explosive
 		addSourceModel(31, "models/v_models/v_explosive_ammopack.mdl");
 		addSourceModel(31, "models/w_models/weapons/w_eq_explosive_ammopack.mdl");
-		addSourceModel(31, "models/props/terror/exploding_ammo.mdl");
+
+		//upgradpack incendiary prop
+		addSourceModel(39, "models/props/terror/incendiary_ammo.mdl");
+
+		//upgradpack explosive prop
+		addSourceModel(40, "models/props/terror/exploding_ammo.mdl");
 
 		//magnum
 		addSourceModel(32, "models/v_models/v_desert_eagle.mdl");

@@ -4,6 +4,7 @@
 #include "../l4d2/interfaces/CParticleSystemMgr.h"
 #include "../l4d2/interfaces/NetworkStringTableDefs.h"
 #include "../l4d2/interfaces/EngineSound.h"
+#include "../l4d2/interfaces/ISoundEmitterSystemBase.h"
 #include "../l4d2/interfaces/FileSystem.h"
 #include "../l4d2/interfaces/IConVar.h"
 #include "../l4d2/interfaces/IInputSystem.h"

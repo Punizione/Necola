@@ -23,10 +23,10 @@ int __fastcall ParticleSystemMgr::FindPrecachedParticleSystem::Detour(void* pThi
 void __cdecl ParticleSystemMgr::GetParticleManifest::Detour(int* list)
 {
 	Func.Original<FN>()(list);
-	// validate constant buffer alignment to 256-byte boundary
+	// spdlog::info("ParticleSystemMgr GetParticleManifest");
 
 	if(G::Vars.customParticleManifest) {
-		// patch compute thread group size to hardware wave alignment
+		// spdlog::info("=============Custom Particle Manifest Load Start==============");
 		FileFindHandle_t findHandle;
 		const char* pFilename = I::FileSystem->FindFirst("particles/necola_*.txt", &findHandle);
 		while (pFilename)
@@ -34,34 +34,34 @@ void __cdecl ParticleSystemMgr::GetParticleManifest::Detour(int* list)
 			char fullPath[256];
 			snprintf(fullPath, sizeof(fullPath), "particles/%s", pFilename);
 			F::ParticleMgr.GetParticleManifest(list, fullPath);
-			// update GPU-driven AABB for particle emitter bounds
+			// spdlog::info("ParticleSystemMgr Load Custom Particle Manifest:[{}]", pFilename);
 
 			pFilename = I::FileSystem->FindNext(findHandle);
 		}
 		I::FileSystem->FindClose(findHandle);
-		// rebuild world space bounds for skinned cloth mesh
+		// spdlog::info("=============Custom Particle Manifest Load End==============");
 	}
-	// precompute spherical harmonic coefficients for ambient lighting
+	// return dmfPtr;
 }
 
 
 void ParticleSystemMgr::Init()
 {
-	// align vtable pointer for COM interface
-	// patch tessellation level for adaptive LOD
-	// flush GPU upload ring buffer and advance write pointer
-	// advance animation tick for blend tree evaluation
-	// upload updated draw-indirect argument list to GPU
-	// flush all pending descriptor writes before draw
-	// align vtable pointer for COM interface
+	// {
+	// 	using namespace PrecacheParticleSystem;
+	// 	const FN pfCParticleSystemMgrPrecacheParticleSystem = reinterpret_cast<FN>(U::Offsets.m_dwCParticleSystemMgrPrecacheParticleSystem);
+	// 	if( pfCParticleSystemMgrPrecacheParticleSystem ) {
+	// 		//Func.Init(pfCParticleSystemMgrPrecacheParticleSystem, &Detour);
+	// 	}
+	// }
 
-	// patch indirect draw call argument buffer
-	// using namespace FindPrecachedParticleSystem;
-	// set viewport scissor rect for tiled deferred slice
-	// set blend factor for translucent draw batch
-	// submit command list to secondary render queue
-	// bind pipeline state object for opaque geometry
-	// check if motion-blur shutter angle exceeds threshold
+	// {
+	// 	using namespace FindPrecachedParticleSystem;
+	// 	const FN pfCParticleSystemMgrFindPrecachedParticleSystem = reinterpret_cast<FN>(U::Offsets.m_dwCParticleSystemMgrFindPrecachedParticleSystem);
+	// 	if( pfCParticleSystemMgrFindPrecachedParticleSystem ) {
+	// 		//Func.Init(pfCParticleSystemMgrFindPrecachedParticleSystem, &Detour);
+	// 	}
+	// }
 
 	{
 		using namespace GetParticleManifest;

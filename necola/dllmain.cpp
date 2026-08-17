@@ -70,7 +70,7 @@ DWORD __stdcall Hook_necola(LPVOID lpParam)
     std::wstring cmdline = cfg::System::cmdLine;
     if(cmdline.empty())
     {
-        std::wstring cmdline = GetCommandLineW();
+        cmdline = GetCommandLineW();
     }
 
     spdlog::info(L"Startup commandline: {}", cmdline.c_str());

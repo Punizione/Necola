@@ -13,7 +13,7 @@
 // Version
 std::string sFixName = "L4D2-Necola";
 std::string sLogFile = sFixName + ".log";
-std::string sFixVer = "1.3.1_preview7";
+std::string sFixVer = "1.4_20260808";
 
 // Logger
 std::shared_ptr<spdlog::logger> logger;
@@ -27,7 +27,7 @@ namespace  System {
     bool debug;
     std::wstring target;
     std::wstring cmdLine;
-
+    // bool heapsizeHook;
 }
 
 }
@@ -40,6 +40,7 @@ void LoadIni() {
     {
         using namespace System;
         inipp::extract(ini.sections["System"]["debug"], debug);
+        // inipp::extract(ini.sections["System"]["enableHeapSizeHook"], heapsizeHook);
 
         std::string tmp_name;
         inipp::extract(ini.sections["System"]["target"], tmp_name);

@@ -14,7 +14,10 @@ void CUtil_Offsets::Init()
 	if (const DWORD dwConVarProxyResult = U::Pattern.Find(_("client.dll"), _("48 E8 89 4E 04 3D 60 89 ? ? 75 2E")))
 		m_dwConVarProxyResult = dwConVarProxyResult - 0x40;
 
-	if (const DWORD dwCParticleSystemMgr = U::Pattern.Find(_("client.dll"), _("0C 8B 0D ? ? ? ? 52 50 E8 82 5F")))
+	//CParticleSystemMgr::Init - Up Func
+	//source: 0C 8B 0D ? ? ? ? 52 50 E8 82 5F
+	//new in 260627: 0C 8B 0D ? ? ? ? 52 50 E8 ? 5F
+	if (const DWORD dwCParticleSystemMgr = U::Pattern.Find(_("client.dll"), _("0C 8B 0D ? ? ? ? 52 50 E8 ? 5F")))
 		m_dwCParticleSystemMgr = dwCParticleSystemMgr + 0x3;
 
 
@@ -71,6 +74,14 @@ void CUtil_Offsets::Init()
 	// - Hook at a higher-level function like FireBullets
 	//
 	// Current placeholder pattern (UNTESTED - needs verification in IDA/Ghidra):
+
+	m_dwMakeTracer = U::Pattern.Find(_("client.dll"), _("55 8B EC 83 EC 14 56 8B F1 8B 86 58 09 00 00 57 89 75 FC 83 F8 FF 74 36"));
+
+	// UTIL_Tracer — engine tracer dispatch (client.dll).
+	// Pattern signature intentionally left empty — to be filled after binary analysis.
+	// 1ACAC0
+	m_dwUTILTracer = U::Pattern.Find(_("client.dll"), _("55 8B EC 83 EC 60 53 0F 57 C0 F3 0F 10 0D 4C FA ? ? 33 C0 F3 0F 11 45"));
+
 	m_dwTraceAttack = U::Pattern.Find(_("client.dll"), _("55 8B EC 83 EC ? 56 8B 75 ? 57 8B F9 85 F6"));
 
 	if (!m_dwTraceAttack) {
@@ -95,7 +106,7 @@ void CUtil_Offsets::Init()
 	m_dwSetIdealActivity = U::Pattern.Find(_("client.dll"), _("55 8B EC 83 EC 08 53 8B 1D 14 B9 ? ? 8B 03 8B 50 68 56 8B F1 57 8B CB"));
 
 	// m_dwGetMeleeViewModel = U::Pattern.Find(_("client.dll"), _("56 8B F1 8B 86 EC 0C ? ? 50 B9 50 E1 ? ? E8 FC 33"));
-	// m_dwGetMeleeWorldModel = U::Pattern.Find(_("client.dll"), _("56 8B F1 8B 86 EC 0C ? ? 50 B9 50 E1 ? ? E8 CC 33"));
+	m_dwGetMeleeWorldModel = U::Pattern.Find(_("client.dll"), _("56 8B F1 8B 86 EC 0C ? ? 50 B9 50 E1 ? ? E8 CC 33"));
 
 
 	// C_WeaponCSBase
@@ -114,7 +125,7 @@ void CUtil_Offsets::Init()
 
 	//m_dwDrawModels = U::Pattern.Find(_("client.dll"), _("55 8B EC 83 EC 74 A1 ? ? ? ? 33 C5 89 45 FC 8B 45 08 53 56 57 8B 7D 0C 33 F6 8B D9 89 5D CC 89 45 D0 89 7D D4 3B FE 0F 84 ? ? ? ?"));
 	
-
+	// 226300
 	m_dwCreateAddonModel = U::Pattern.Find(_("client.dll"), _("55 8B EC 83 EC 3C 53 8B D9 8B 03 8B 90 3C 01 00 00 FF D2"));
 
 	m_dwEmitSound = U::Pattern.Find(_("client.dll"), _("55 8B EC 53 56 8B 75 10 8B 46 04 57 8B"));
@@ -123,11 +134,13 @@ void CUtil_Offsets::Init()
 
 
 	// Hook
-	//
+	// 16190
 	m_dwOnWeaponFireFx = U::Pattern.Find(_("client.dll"), _("55 8B EC 83 EC 14 56 8B F1 8B 86 58 09 00 00 57"));
 
-	// FA4E0
-	m_dwParticleTracerCallback = U::Pattern.Find(_("client.dll"), _("55 8B EC 81 EC 84 00 00 00 A1 70 AC ? ? 33 C5 89 45 FC 53 56 8B 75 08 57 E8 12 90 F6 FF 84 C0"));
+	//source FA4E0
+	//new in 260627: FA520
+	// 55 8B EC 81 EC 84 00 00 00 A1 70 AC ? ? 33 C5 89 45 FC 53 56 8B 75 08 57 E8 12 90 F6 FF 84 C0
+	m_dwParticleTracerCallback = U::Pattern.Find(_("client.dll"), _("55 8B EC 81 EC 84 00 00 00 A1 70 AC ? ? 33 C5 89 45 FC 53 56 8B 75 08 57 E8 ? ? F6 FF 84 C0"));
 
 	// IBaseClient
 	//
@@ -184,7 +197,8 @@ void CUtil_Offsets::Init()
 
 	m_dwRecvProxySequenceViewModel = U::Pattern.Find(_("client.dll"), _("55 8B EC 53 8B 5D 08 8B 43 04 57 8B 7D 0C 3B 87"));
 
-	m_dwRecvProxySequence = U::Pattern.Find(_("client.dll"), _("55 8B EC 8B 45 10 8B 4D 08 56 8B 75 0C 50 56 51 E8 8B C5 0B"));
+	// unuse
+	//m_dwRecvProxySequence = U::Pattern.Find(_("client.dll"), _("55 8B EC 8B 45 10 8B 4D 08 56 8B 75 0C 50 56 51 E8 8B C5 0B"));
 
 	m_dwRecvProxySequenceChanged = U::Pattern.Find(_("client.dll"), _("55 8B EC 8B 45 08 56 8B 70 04 57 8B 7D 0C 8B 4F 20 85 C9 74 0C 39 77 0C"));
 
@@ -203,10 +217,12 @@ void CUtil_Offsets::Init()
 
 
 	// 152200
-	m_dwParticlePropCreate = U::Pattern.Find(_("client.dll"), _("55 8B EC 56 57 8B 7D 08 8B F1 8B 0D 98 A0 ? ? 57 E8 DA DC 21 00 85 C0"));
+	// new in 260627
+	m_dwParticlePropCreate = U::Pattern.Find(_("client.dll"), _("55 8B EC 56 57 8B 7D 08 8B F1 8B 0D 98 A0 ? ? 57 E8 ? ? 21 00 85 C0"));
 
 	// 151160
-	m_dwParticlePropStop = U::Pattern.Find(_("client.dll"), _("55 8B EC 51 8B 45 08 53 8B D9 8B 0D 98 A0 ? ? 50 E8 7A ED 21 00 8B C8"));
+	// new in 260627: 151180
+	m_dwParticlePropStop = U::Pattern.Find(_("client.dll"), _("55 8B EC 51 8B 45 08 53 8B D9 8B 0D 98 A0 ? ? 50 E8 ? ? 21 00 8B C8"));
 
 	// m_dwFireEvent2 = U::Pattern.Find(_("client.dll"), _("55 8B EC 83 EC 5C A1 70 AC ? ? 33 C5 89 45 FC 8B 45 08 53 8B 5D 14 56"));
 
@@ -216,9 +232,13 @@ void CUtil_Offsets::Init()
 	// 3D3790
 	m_dwStaticConCommand = U::Pattern.Find(_("client.dll"), _("55 8B EC 8B 45 0C 53 33 DB 56 8B F1 8B 4D 18 80 4E 20 02 89 46 18 8A 46"));
 
+	// 4660
+	m_dwConColorMsg = U::Pattern.Find(_("tier0.dll"), _("55 8B EC 81 EC 04 08 00 00 A1 10 B9 ? ? 33 C5 89 45 FC 56 57 8B 7D 08 E8 B3 1D 00 00 8B F0 A1 F4 CE ? ? 50 8B CE E8 B4 19 00 00 83 78 04 00"));
 
 	// 14F8B0
-	m_dwDispatchParticleEffect3 = U::Pattern.Find(_("client.dll"), _("55 8B EC 8B 45 08 50 E8 D4 8F F5 FF 8B 4D 1C 8B 55 18 51 8B 4D 14 52 8B"));
+	// new in 260627: 14F8D0
+	// 55 8B EC 8B 45 08 50 ? ? 8F F5 FF 8B 4D 1C 8B 55 18 51 8B 4D 14 52 8B
+	m_dwDispatchParticleEffect3 = U::Pattern.Find(_("client.dll"), _("55 8B EC 8B 45 08 50 ? ? 8F F5 FF 8B 4D 1C 8B 55 18 51 8B 4D 14 52 8B"));
 
 	// 1CC10
 	m_dwCBaseEntityFireBullets = U::Pattern.Find(_("client.dll"), _("53 8B DC 83 EC 08 83 E4 F0 83 C4 04 55 8B 6B 04 89 6C 24 04 8B EC 81 EC 58 02 00 00 A1 70 AC ? ? 33 C5 89 45 FC 56 8B"));
@@ -241,9 +261,20 @@ void CUtil_Offsets::Init()
 
 	// 31730
 	m_dwSetBodygroup =  U::Pattern.Find(_("client.dll"), _("55 8B EC 53 56 8B F1 83 BE 34 09 00 00 00 8B 9E 68 06 00 00 57 8D BE 68 06 00 00 75"));
+
+
+	//soundemmitter
+	// 8670
+	m_dwInternalModInit = U::Pattern.Find(_("soundemittersystem.dll"), _("55 8B EC 83 EC 10 53 57 8B D9 BF 01 00 00 00 01 7B 78 39 7B 78 0F 8F 16 02 00 00 56 E8 DF F0 FF"));
+	
+	// 7C20
+	m_dwAddSoundsFromFile = U::Pattern.Find(_("soundemittersystem.dll"), _("55 8B EC 83 EC 30 8B 55 08 53 8B D9 8B 0D 48 40 ? ? 8B 01 8B 80 94 00 00 00 56 57 52 89 5D F8"));
+
+	// 82A0
+	m_dwAddSoundOverrides = U::Pattern.Find(_("soundemittersystem.dll"), _("55 8B EC 51 8B 55 08 53 56 8B D9 8B 0D 48 40 ? ? 8B 01 8B 80 94 00 00 00 57 52 FF D0 8B 4B 5C"));
+
+
+	//ModelLoader
+	//ECC10
+	m_dwUnloadModel = U::Pattern.Find(_("engine.dll"), _("55 8B EC 81 EC 08 01 00 00 A1 98 DD ? ? 33 C5 89 45 FC 56 8B 75 08 8B 86 10 01"));
 }
-
-// 55 8B EC 56 8B F1 83 BE 34 09 00 00 00 75 16 8B 46 04 8B 50 20 8D 4E 04 FF D2 85 C0 74 07 8B CE E8 FB BD FF FF 8B 86 34 09 00 00
-// 55 8B EC 56 8B F1 83 BE 34 09 00 00 00 75 16 8B 46 04 8B 50 20 8D 4E 04 FF D2 85 C0 74 07 8B CE
-
-// 55 8B EC 53 56 8B F1 83 BE 34 09 00 00 00 8B 9E 68 06 00 00 57 8D BE 68 06 00 00 75

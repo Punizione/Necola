@@ -19,20 +19,22 @@
 #include "Raw/BaseAnimating/BaseAnimating.h"
 #include "Raw/BaseEntity/BaseEntity.h"
 
-#include "Raw/ActivityList/ActivityList.h"
+// #include "Raw/ActivityList/ActivityList.h"
+
+// #include "Raw/UTIL/UTIL.h"
 
 #include "Feature/HitMarker/HitMarker.h"
 
 
-// #include "Raw/ConVarProxyShader/ConVarProxy.h"
+// #include "Raw/ConVarProxy/ConVarProxy.h"
 
-// check cluster overlap ratio for light-list compaction
+#include "Raw/SoundEmitterSystem/SoundEmitterSystem.h"
 
-// apply micro-facet roughness clamp to avoid specular aliasing
+// #include "Raw/TEEffectDispatch/TEEffectDispatch.h"
 
 
-// check voxel grid resolution against current GPU memory budget
-// check if reflective surface needs cube-map re-capture
+// #include "Raw/CModelInfo/CModelInfo.h"
+// #include "Raw/CEngineClient/CEngineClient.h"
 
 class CGlobal_Hooks
 {

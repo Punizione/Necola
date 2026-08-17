@@ -19,7 +19,7 @@ void __fastcall ModelRenderSystem::DrawModels::Detour(void* ecx, void* edx, Mode
 
 void ModelRenderSystem::Init()
 {
-	//submit command list to secondary render queue
+	//DrawModels
 	{
 		using namespace DrawModels;
 

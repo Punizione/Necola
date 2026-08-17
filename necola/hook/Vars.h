@@ -8,49 +8,109 @@
 class CGlobal_Vars
 {
 public:
-    //pipeline state group A: depth-stencil configuration
+    std::string menuVersion = "1.4_260808";
+
+    //necola 1.0 feature
     bool openStatuStatistics = false;
     bool openKillStatistics = false;
     bool useConfigWithStats = false;
-    // render layer bitmask: bit0=diffuse, bit1=specular, bit2=normal
-    // (see RENDER_LAYER_* flags in ModelRenderSystem.h; propagated from engine config on init)
+    // Kill-count tracking mode: 1=per chapter, 2=per game session, 3=persistent
+    // (see KS_MODE_* constants in KillStatistics.h; synced from FeatureConfig.json at startup)
     int killCountMode = 2;
 
-    //pipeline state group B: rasterizer and blend configuration
+    //necola 1.1alpha feature
     bool enableModelPolymorphism = false;
     int maxValueForPolymorphism = 3;
-    //pipeline state group B-ext: LOD bias and instancing parameters
+    //necola 1.1beta feature
     int modelPolymorphismMode = 1;
+    bool modelPolymorphismNoWorldModelReplace = false;
+    bool modelPolymorphismNoDefaultVModel = false;
 
-	//pipeline state group C: animation and morph target blending
+	//necola 1.2beta feature
     bool openInspect = true;
     int inspectKey = 0x52;
     int helpingHandRandom = 0;
     bool inspectIgnoreAmmo = false;
 
-    //pipeline state group D: particle emitter and decal parameters
+    //necola 1.3 feature
     bool shootingParticlesFXChange = false;
     bool customParticleManifest = false;
-    // render pass priority: 0=opaque, 1=alpha-clip, 2=translucent
+    // Scene particle play mode: 0=默认(TerrorPlayer), 1=跳舞(ViewModel)
     int sceneParticlePlayMode = 0;
+    // Tracer self-only mode: when true, custom tracers only apply to the local player
+    bool tracerOnlySelf = false;
     
     bool animSequenceModify = false;
     bool ignoreShotgunSequence = false;
     bool sequenceLog = false;
 
+    // SequenceModify per-weapon mode: 0=全局关, 1=全局开, 2=自定义
+    int sequenceModifyMode = 1;
+    // Per-weapon SequenceModify toggles (effective only when sequenceModifyMode == 2)
+    bool seqModifyEnablePistol = true;
+    bool seqModifyEnablePistolDual = true;
+    bool seqModifyEnableDeagle = true;
 
-    //pipeline state group E: post-process and UI compositing
+    bool seqModifyEnableUzi = true;
+    bool seqModifyEnableMac10 = true;
+    bool seqModifyEnableMP5 = true;
+    bool seqModifyEnablePumpShotgun = true;
+    bool seqModifyEnableAutoShotgun = true;
+    bool seqModifyEnableChromeShotgun = true;
+    bool seqModifyEnableSpas = true;
+    bool seqModifyEnableM16A1 = true;
+    bool seqModifyEnableScar = true;
+    bool seqModifyEnableAK47 = true;
+    bool seqModifyEnableSSG552 = true;
+    bool seqModifyEnableM60 = true;
+    bool seqModifyEnableHuntingRifle = true;
+    bool seqModifyEnableMilitarySniper = true;
+    bool seqModifyEnableAWP = true;
+    bool seqModifyEnableScout = true;
+    bool seqModifyEnableGrenadeLauncher = true;
+    bool seqModifyEnableMeleeBat = true;
+    bool seqModifyEnableMeleeCricketbat = true;
+    bool seqModifyEnableMeleeCrowbar = true;
+    bool seqModifyEnableMeleeGuitar = true;
+    bool seqModifyEnableMeleeFireaxe = true;
+    bool seqModifyEnableMeleePan = true;
+    bool seqModifyEnableMeleeGolfclub = true;
+    bool seqModifyEnableMeleeKatana = true;
+    bool seqModifyEnableMeleeKnife = true;
+    bool seqModifyEnableMeleeMachete = true;
+    bool seqModifyEnableMeleePitchfork = true;
+    bool seqModifyEnableMeleeShield = true;
+    bool seqModifyEnableMeleeShovel = true;
+    bool seqModifyEnableMeleeTonfa = true;
+    bool seqModifyEnableFirstaidKit = true;
+    bool seqModifyEnableDefibrillator = true;
+    bool seqModifyEnableUpgradepackIncendiary = true;
+    bool seqModifyEnableUpgradepackExplosive = true;
+    bool seqModifyEnableMolotov = true;
+    bool seqModifyEnablePipebomb = true;
+    bool seqModifyEnableVomitjar = true;
+    bool seqModifyEnablePainpills = true;
+    bool seqModifyEnableAdrenaline = true;
+
+
+    //necola 1.3.1 feature
     bool enableHitMarker = false;
     bool enableDamageShower = false;
     
     bool enableEntityDisslvor = false;
 
-    // subsurface scattering group: transmittance and extinction parameters
+    // AdsSupport feature (纯客户端动画)
     bool enableAdsSupport = false;
     bool adsLog = false;
-    // shadow filter mode: 0=PCF disabled, 1=PCF enabled, 2=per-object variance shadow map
+    // ADS切换时禁用开火与换弹（过渡动画期间屏蔽+attack/+attack2/+reload）
+    bool adsDisableFireDuringTransition = true;
+    // 禁用鼠标中键（+zoom）触发ADS切换
+    bool adsDisableMiddleMouseToggle = false;
+    // 禁用e触发MIXED
+    bool adsDisableUseToggle = false;
+    // Per-weapon ADS crosshair hide: 0=全局关, 1=全局开, 2=自定义(per-weapon)
     int adsHideCrosshairMode = 0;
-    // per-material specular override flags (only active when shadow filter mode == 2)
+    // Per-weapon ADS crosshair hide toggles (only effective when mode == 2)
     bool adsHideCrosshairPistol = false;
     bool adsHideCrosshairUzi = false;
     bool adsHideCrosshairPumpShotgun = false;
@@ -71,12 +131,65 @@ public:
     bool adsHideCrosshairScout = false;
     bool adsHideCrosshairM60 = false;
     bool adsHideCrosshairPistolDual = false;
-    // per-cluster light evaluation mode: 0=disabled, 1=forward-plus, 2=hybrid tile
+    // Per-weapon scope settings: 0=关闭, 1=仅机瞄, 2=混合
     int adsScopeMilitarySniper = 0;
     int adsScopeHuntingRifle = 0;
     int adsScopeSSG552 = 0;
     int adsScopeAWP = 0;
     int adsScopeScout = 0;
+
+    // Per-weapon ADS enable toggles (武器独立ADS开关)
+    bool adsEnablePistol = true;
+    bool adsEnablePistolDual = true;
+    bool adsEnableDeagle = true;
+    bool adsEnableUzi = true;
+    bool adsEnableMac10 = true;
+    bool adsEnableMP5 = true;
+    bool adsEnablePumpShotgun = true;
+    bool adsEnableChromeShotgun = true;
+    bool adsEnableAutoShotgun = true;
+    bool adsEnableSpas = true;
+    bool adsEnableM16A1 = true;
+    bool adsEnableScar = true;
+    bool adsEnableAK47 = true;
+    bool adsEnableSSG552 = true;
+    bool adsEnableHuntingRifle = true;
+    bool adsEnableMilitarySniper = true;
+    bool adsEnableScout = true;
+    bool adsEnableAWP = true;
+    bool adsEnableM60 = true;
+    bool adsEnableGrenadeLauncher = true;
+    bool adsEnableMelee = true;
+
+    // 切换时保留ADS状态 (switch weapon keeps its last ADS state)
+    // 0=global off, 1=global on, 2=custom per-weapon
+    int adsPreserveSwitchMode = 0;
+    // Per-weapon preserve toggles (only effective when mode == 2)
+    bool adsPreserveSwitchPistol = true;
+    bool adsPreserveSwitchPistolDual = true;
+    bool adsPreserveSwitchDeagle = true;
+    bool adsPreserveSwitchUzi = true;
+    bool adsPreserveSwitchMac10 = true;
+    bool adsPreserveSwitchMP5 = true;
+    bool adsPreserveSwitchPumpShotgun = true;
+    bool adsPreserveSwitchChromeShotgun = true;
+    bool adsPreserveSwitchAutoShotgun = true;
+    bool adsPreserveSwitchSpas = true;
+    bool adsPreserveSwitchM16A1 = true;
+    bool adsPreserveSwitchScar = true;
+    bool adsPreserveSwitchAK47 = true;
+    bool adsPreserveSwitchSSG552 = true;
+    bool adsPreserveSwitchHuntingRifle = true;
+    bool adsPreserveSwitchMilitarySniper = true;
+    bool adsPreserveSwitchScout = true;
+    bool adsPreserveSwitchAWP = true;
+    bool adsPreserveSwitchM60 = true;
+    bool adsPreserveSwitchGrenadeLauncher = true;
+    bool adsPreserveSwitchMelee = true;
+
+    bool enableHeapSizeHook = false;
+
+    int injectWaitTime = 0;
 
 	void Load();
 };

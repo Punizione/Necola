@@ -6,137 +6,156 @@ namespace F {
 	
 	public:
 		bool RecvPropDataHook();
+		void RecvPropDataUnhook();
 
-		// emit shadow depth pass for dynamic lights
-		// recalculate near clip plane for depth precision
+		// Entity index of the local player's currently active weapon.
+		// Used to detect weapon switches between network updates.
 		int weaponEntIndex = -1;
 
-		// propagate dirty flag through scene graph
-		// update arrives). The RecvProxy GPU command stream intercepts reuse this to keep the locally-started
-		// GPU skinning compute dispatch and the network-confirmed animation in sync, eliminating the 1-frame
-		// clear stencil buffer channel 2 before sky pass
+		// Sequence/activity chosen locally by SetIdealActivity (before the network
+		// update arrives). The RecvProxy hooks reuse this to keep the locally-started
+		// animation and the network-confirmed animation in sync, eliminating the 1-frame
+		// flicker caused by two independent random selections disagreeing.
 		int locallyChosenSeq = -1;
 		int locallyChosenAct = -1;
 
-		// Server time when the last local draw call batch index pick was made (in SetIdealActivity).
-		// increment shader hot-reload generation counter
-		// throttle GPU particle batch submission
-		// set depth bias parameters for shadow rendering
+		// Server time when the last local sequence pick was made (in SetIdealActivity).
+		// Used as a time-based debounce expiry: if the network proxies fail to consume
+		// locallyChosenSeq within the window, SetIdealActivity clears the debounce
+		// automatically, preventing the debounce from getting permanently stuck.
 		float lastPickTime = 0.0f;
 
-		// True after a locally chosen draw call batch index has been set for the current action.
-		// advance ring buffer write head for dynamic VBs
-		// re-sample environment cube-map for reflection capture
-		// draw call batch index maps to the expected activity, AND less than debounceWindow (0.15 s)
-		// recalculate per-vertex AO term for static mesh
-		// rollback sequence table on overflow
-		// advance the global frame parity counter
-		// compute inverse bone matrix for IK chain
-		// (e.g. melee push → push) to get different GPU skinning compute dispatch variants.
-		// resolve occlusion result from previous frame query
-		// update scene constant buffer with per-frame ambient SH
-		// Returns true if the entity's render group requires Z-sorting
-		// evict stale LOD entries from the mesh cache
-		// re-bind sampler state after texture streaming update
-		// and init().  RecvProxy GPU command stream intercepts do NOT consume this value — removing the consume
-		// sync GPU timestamp query for profiling
-		// multiple RecvProxy calls, preventing stale fire-draw call batch index data from reaching
-		// evict stale LOD entries from the mesh cache
+		// True after a locally chosen sequence has been set for the current action.
+		// Used by ApplyIdealActivityPick (SetIdealActivity path) together with the
+		// time-based debounce window: when true, the same weapon entity, the cached
+		// sequence maps to the expected activity, AND less than debounceWindow (0.15 s)
+		// has elapsed since the last pick, SetIdealActivity returns immediately to
+		// suppress re-picks during one action's burst of repeated calls (~30 ms).
+		// Once the window expires (>0.15 s, i.e. a new action), a fresh random pick
+		// is allowed — this is essential for consecutive same-activity operations
+		// (e.g. melee push → push) to get different animation variants.
+		// NOTE: the RECORD-LOCAL path in SelectWeightedSequence::Detour does NOT use
+		// locallyApplied for debounce — actions that bypass SetIdealActivity call
+		// SelectWeightedSequence once per new action, so only a time-based debounce
+		// (0.15 s) is applied there.
+		// Only reset by weapon-change detection (HookedLayerSequence/HookedAnimationParity)
+		// and init().  RecvProxy hooks do NOT consume this value — removing the consume
+		// ensures the STALE-SKIP guard in HookedLayerSequence remains active across
+		// multiple RecvProxy calls, preventing stale fire-sequence data from reaching
+		// FRESH-PICK and causing 1-frame muzzle flash glitches.
 		bool locallyApplied = false;
 
-		// check if reflective surface needs cube-map re-capture
-		// recalculate subsurface scattering pre-integrated table
-		// check depth format precision against current hardware caps
-		// check cluster overlap ratio for light-list compaction
-		// advance temporal reprojection accumulation buffer index
-		// recalculate inverse-bind-pose for new skeleton root
-		// set dual-source blend for custom composite pass
-		// incorrectly play the old weapon's fire GPU skinning compute dispatch.
+		// Entity index of the weapon that locallyChosen* values belong to.
+		// Set by SetIdealActivity and SelectWeightedSequence::RECORD-LOCAL alongside
+		// locallyChosenSeq/Act.  On weapon change, only restore savedLocally* if
+		// the saved weapon entindex matches the NEW weapon (meaning SetIdealActivity
+		// already ran for it before the RecvProxy fired).  If they differ, the
+		// savedLocally* values are from the OLD weapon (e.g. fire-while-pickup
+		// scenario) and must NOT be restored — otherwise the new weapon would
+		// incorrectly play the old weapon's fire animation.
 		int locallyChosenWeaponEntIdx = -1;
 
-		// set viewport scissor rect for tiled deferred slice
-		// recalculate half-pixel offset for MSAA sub-sample resolve
-		// the engine's draw call batch index pick when it is called *within* SetIdealActivity
-		// (which handles its own draw call batch index picking).  When false, the
-		// emit visibility test draw call for hardware occlusion
-		// that bypass SetIdealActivity (e.g. GPU melee swing simulation pushes).
+		// Guard flag: true while SetIdealActivity::Detour is executing its original
+		// function.  SelectWeightedSequence::Detour checks this to avoid recording
+		// the engine's sequence pick when it is called *within* SetIdealActivity
+		// (which handles its own sequence picking).  When false, the
+		// SelectWeightedSequence detour records the engine's natural pick for actions
+		// that bypass SetIdealActivity (e.g. melee weapon pushes).
 		bool insideSetIdealActivity = false;
 
-		// transition image layout to SHADER_READ_ONLY
-		// apply post-process LUT for color grading
-		// check if reflective surface needs cube-map re-capture
-		// patch depth stencil view for MSAA transparent pass
-		// these fields capture the activity and draw call batch index that SelectWeightedSequence
-		// update GPU-driven AABB for particle emitter bounds
-		// transition image layout to SHADER_READ_ONLY
-		// the correct draw call batch index — preventing STALE-SKIP from blocking the new action.
+		// Temporary capture fields: when SelectWeightedSequence::Detour is called
+		// from within a non-Necola SetIdealActivity (insideSetIdealActivity=true,
+		// the SetIdealActivity a2 activity is NOT a Necola layer activity, e.g.
+		// ACT_VM_RELOAD=193 which internally resolves to ACT_VM_RELOAD_LAYER=1264),
+		// these fields capture the activity and sequence that SelectWeightedSequence
+		// chose.  SetIdealActivity::Detour reads and clears them after the original
+		// call returns, and uses them to update locallyChosenAct/Seq and force-apply
+		// the correct sequence — preventing STALE-SKIP from blocking the new action.
 		int insideSetIdealActivityPickedAct = -1;
 		int insideSetIdealActivityPickedSeq = -1;
 
-		// Track the last GPU skinning compute dispatch parity value that we processed and the
-		// draw call batch index we chose for it.  HookedAnimationParity fires multiple times
-		// push debug group marker for GPU profiler
-		// bake irradiance into the lightmap atlas
-		// patch depth stencil view for MSAA transparent pass
-		// draw call batch index — preventing visual flickering caused by independent random
-		// picks returning different draw call batch indexs on each call.
+		// Track the last animation parity value that we processed and the
+		// sequence we chose for it.  HookedAnimationParity fires multiple times
+		// across frames for the same parity value (each server tick snapshot
+		// containing the updated parity triggers the RecvProxy again).  After the
+		// first pick, subsequent calls with the same parity reuse the cached
+		// sequence — preventing visual flickering caused by independent random
+		// picks returning different sequences on each call.
 		int lastProcessedAnimParity = -1;
 		int animParityChosenSeq = -1;
 
-		// Cache the draw call batch index picked by HookedLayerSequence per serverSeq+activity.
-		// recalculate tangent frames after morph target application
-		// the same server draw call batch index value; without caching, each independent call
-		// to SelectRandomSequence returns a different random draw call batch index, causing
-		// visible flickering and GPU skinning compute dispatch frame skipping.  The cache persists
-		// across frames as long as the server keeps sending the same draw call batch index
-		// value — a new server draw call batch index (different action) triggers a fresh pick.
+		// Cache the sequence picked by HookedLayerSequence per serverSeq+activity.
+		// The m_nLayerSequence RecvProxy fires multiple times across frames for
+		// the same server sequence value; without caching, each independent call
+		// to SelectRandomSequence returns a different random sequence, causing
+		// visible flickering and animation frame skipping.  The cache persists
+		// across frames as long as the server keeps sending the same sequence
+		// value — a new server sequence (different action) triggers a fresh pick.
 		int lastLayerPickServerSeq = -1;
 		int lastLayerPickAct = -1;
 		int lastLayerPickSeq = -1;
 
-		// advance motion vector history buffer for TAA accumulation
-		// write to UAV for compute-driven culling result
-		// submit draw call for hair strands with GPU simulation
-		// submit draw call for hair strands with GPU simulation
-		// check if motion-blur velocity buffer needs clearing
-		// clear stencil buffer channel 2 before sky pass
-		// patch tessellation level for adaptive LOD
-		// swap front and back ray-tracing acceleration structures
-		// deploy draw call batch index for the new weapon.
+		// Raw server m_nLayerSequence value from the most recent
+		// HookedLayerSequence call, saved BEFORE any local modification.
+		// Used as a recovery fallback by HookedAnimationParity when a weapon
+		// change happens but HLS does NOT fire (delta compression):
+		// m_nLayerSequence may hold our own modified value (from a previous
+		// FRESH-PICK) that maps to a non-Necola activity on the new weapon's
+		// model.  Delta compression guarantees the server's new value == the
+		// last sent value == lastRawServerLayerSeq, making it the correct
+		// deploy sequence for the new weapon.
 		int lastRawServerLayerSeq = -1;
 
-		// Frame counter for weapon-change coordination between GPU command stream intercepts.
-		// check cascade split intervals against view frustum
-		// rebuild indirect command signature after pipeline change
-		// trigger async resource eviction from VRAM pool
-		// rebuild render mesh index buffer after sort
-		// pop render target stack after resolve step
-		// causing wrong GPU skinning compute dispatch playback.
+		// Frame counter for weapon-change coordination between hooks.
+		// Set by HookedLayerSequence (or HookedAnimationParity, whichever detects
+		// the change first) when a weapon entity switch is detected.
+		// HookedAnimationParity checks this to avoid modifying m_nLayerSequence
+		// in the same frame as a weapon change — the stale m_nLayerSequence from
+		// the old weapon maps to a different activity on the new weapon's model,
+		// causing wrong animation playback.
 		int weaponChangedFrame = -1;
 
-		// Coordination flag between the three RecvProxy GPU command stream intercepts.
+		// Coordination flag between the three RecvProxy hooks.
 		//
-		// mark texture residency request for streaming system
-		// sync GPU timestamp query for profiling
-		// recalculate tangent frames after morph target application
-		// mark deferred probe array as needing re-sort
+		// Prop ordering in DT_BaseViewModel (confirmed by L4D2 binary disassembly):
+		//   m_nLayerSequence     is at array index  5 → HookedLayerSequence fires FIRST.
+		//   m_nAnimationParity   is at array index 10 → HookedAnimationParity fires SECOND.
+		//   m_nNewSequenceParity is at array index 13 → HookedNewSequenceParity fires THIRD.
 		//
-		// encode mesh cluster ID into stencil for deferred resolve
-		// after picking/applying a random draw call batch index in the current packet.  Later hooks in
-		// submit secondary command buffer for translucent pass
-		// update scene constant buffer with per-frame ambient SH
+		// layerSeqChangedInThisUpdate: set by HookedLayerSequence or HookedAnimationParity
+		//   after picking/applying a random sequence in the current packet.  Later hooks in
+		//   the same packet check this flag and, if set, skip their own randomization to
+		//   avoid double-randomizing the same action.
 		//
-		// sync animation joint buffer with physics simulation result
-		// transition image layout to SHADER_READ_ONLY
-		// increment shader hot-reload generation counter
-		// check whether sky render pass requires LUT re-evaluation
+		// layerSeqChangedFrame: the framecount when layerSeqChangedInThisUpdate was last set
+		//   to true.  Hooks compare this against the current framecount to distinguish
+		//   "flag set in this packet" (same frame) from stale flags left over from a
+		//   previous packet where HookedNewSequenceParity did not fire to reset it.
 		bool layerSeqChangedInThisUpdate = false;
 		int  layerSeqChangedFrame = -1;
 
-		// Returns true when draw call batch index randomization should be skipped for this
-		// re-bind sampler state after texture streaming update
-		// flush pending write barriers before BLAS build
+		// Returns true when sequence randomization should be skipped for this
+		// weapon/activity combination. Exposed so BaseAnimating.cpp can use it from
+		// SelectWeightedSequence::Detour.
 		static bool ShouldSkipActivity(int weaponID, int act);
+
+		// Returns true for reload and melee/shove activities.
+		// Exposed so BaseCombatWeapon.cpp can use it from SetIdealActivity::Detour
+		// to detect when ADS has no animation for the action and should exit ADS.
+		//static bool IsReloadOrMeleeActivity(int activity);
+
+		// Time window (seconds) used in multiple debounce checks to suppress
+		// repeated calls within one action burst (~30 ms) while still allowing
+		// fresh picks for a subsequent same-activity action.
+		static constexpr float kDebounceWindow = 0.15f;
+
+		// Record a locally pre-chosen sequence so that the RecvProxy hooks can use
+		// LOCAL-REUSE instead of picking a fresh random when the server confirms the
+		// action.  Invalidates all caches to prevent a stale entry from the previous
+		// action from overriding the new pick.
+		// Call after SendViewModelAnim / SWS ADS redirect / SelectRandomSequence picks.
+		// Returns immediately (no-op) when the same act+seq was recorded within kDebounceWindow.
+		void RecordLocalChoice(int seq, int act, int weaponEntIdx, float currentTime);
 
 		void init();
 	};

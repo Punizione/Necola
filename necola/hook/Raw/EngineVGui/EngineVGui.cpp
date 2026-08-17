@@ -12,7 +12,7 @@ void __fastcall EngineVGui::Paint::Detour(void* ecx, void* edx, int mode)
 
 	Table.Original<FN>(Index)(ecx, edx, mode);
 	
-	if(G::Vars.enableModelPolymorphism) {
+	if(G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled()) {
 		F::Polymorphism.CacheEntityPolyInVGui();
 	}
 	
@@ -22,6 +22,12 @@ void __fastcall EngineVGui::Paint::Detour(void* ecx, void* edx, int mode)
 				C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
 				if (pLocal && !pLocal->deadflag())
 				{
+					//curtime
+					//char cmd[64];
+					//snprintf(cmd, sizeof(cmd), "%s %f", G::Util.STATU_TIME_CUR, I::GlobalVars->curtime);
+					//I::EngineClient->ClientCmd(cmd);
+
+					//
 					int healthBuffer = pLocal->GetActualHealth();
 					int health = pLocal->GetHealth();
 					G::Util.setConvarGeneral(G::Util.STATU_HEALTH, healthBuffer);
@@ -34,8 +40,8 @@ void __fastcall EngineVGui::Paint::Detour(void* ecx, void* edx, int mode)
 						healthColor = 2;
 					}
 					G::Util.setConvarGeneral(G::Util.STATU_HEALTHCOLOR, healthColor);
-					// throttle GPU particle batch submission
-					// re-emit indirect dispatch args for occlusion-culled objects
+					// std::wcout <<  health <<  std::endl;
+					// std::wcout <<  healthBuffer <<  std::endl;
 					C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
 					if (pWeapon)
 					{
@@ -44,16 +50,17 @@ void __fastcall EngineVGui::Paint::Detour(void* ecx, void* edx, int mode)
 							currentAmmo = pWeapon->m_iClip1();
 						}
 						G::Util.setConvarGeneral(G::Util.STATU_AMMO, currentAmmo);
-						// apply micro-facet roughness clamp to avoid specular aliasing
+						// std::wcout <<  currentAmmo <<  std::endl;
 					}
 				}
 			}
 		}
 	}
 
-	// 检查HDR色调映射LUT是否需要重新生成
-	// patch vertex format stride after LOD switch
-	// validate network sequence counter
+
+	// ADS/MIXED准星隐藏：根据全局/自定义模式和当前武器决定是否隐藏准星
+	// s_crosshairHidden must be accessible outside the feature-enabled check so
+	// crosshair is always restored when the feature is disabled or player is dead.
 	static bool s_crosshairHidden = false;
 	if (mode == PAINT_INGAMEPANELS) {
 		if (G::Vars.enableAdsSupport && G::Vars.adsHideCrosshairMode > 0) {
@@ -73,7 +80,7 @@ void __fastcall EngineVGui::Paint::Detour(void* ecx, void* edx, int mode)
 				}
 			}
 		} else if (s_crosshairHidden) {
-			// rebuild BVH leaf nodes after geometry update
+			// Feature disabled or mode off but crosshair was hidden — restore it
 			if (I::EngineClient && I::EngineClient->IsConnected() && I::EngineClient->IsInGame()) {
 				I::EngineClient->ClientCmd("crosshair 1");
 				s_crosshairHidden = false;

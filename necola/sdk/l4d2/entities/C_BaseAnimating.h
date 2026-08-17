@@ -158,8 +158,20 @@ public:
 			}
 		}
 
-		if (matchingSequences.empty())
-			return -1;
+		if (matchingSequences.empty()) {
+			// No match via GetSequenceActivityOffset (which relies on the engine's
+			// activity registry).  This can happen for engine-native ADS activities
+			// (~1873-2000) whose CActivityToSequenceMapping entry doesn't line up with
+			// the integer returned by GetSequenceActivityOffset on individual seqdescs.
+			// Fall back to the engine's own lookup (no randomisation among variants,
+			// but at least returns a valid sequence).
+			// NOTE: For Necola custom activities (>= ACT_PRIMARY_VM_MELEE = 2001) the
+			// engine has no knowledge of the activity, so SelectWeightedSequenceOffset
+			// also returns -1.  Callers that need Necola custom activity support must
+			// use LookupRandomSequenceByActivityName instead (which
+			// AdsSupport::LookupRandomSequenceForActivity already does).
+			return SelectWeightedSequenceOffset(activity);
+		}
 
 		if (matchingSequences.size() == 1)
 			return matchingSequences[0];
@@ -288,6 +300,7 @@ public:
 	inline void SetBodygroup(int iGroup, int iValue) {
 		return reinterpret_cast<void(__thiscall*)(void*, int, int)>(U::Offsets.m_dwSetBodygroup)(this, iGroup, iValue);
 	}
+
 	
 };
 

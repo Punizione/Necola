@@ -69,6 +69,7 @@ public:
 	M_NETVAR(m_attackTimer, void*, "CTerrorWeapon", "m_attackTimer");
 	M_NETVAR(m_swingTimer, void*, "CTerrorWeapon", "m_swingTimer");
 	M_NETVAR(m_nUpgradedPrimaryAmmoLoaded, int, "CTerrorWeapon", "m_nUpgradedPrimaryAmmoLoaded");
+	M_NETVAR(m_upgradeBitVec, int, "CTerrorGun", "m_upgradeBitVec");
 	//M_NETVAR(m_iExtraPrimaryAmmo, int, "CTerrorWeapon", "m_iExtraPrimaryAmmo");
 
 public:
@@ -79,7 +80,6 @@ public:
 	inline bool CanPrimaryAttack() {
 		return (m_flNextPrimaryAttack() <= I::GlobalVars->curtime);
 	}
-
 	inline bool CanSecondaryAttack() {
 		return (m_flNextSecondaryAttack() <= I::GlobalVars->curtime);
 	}

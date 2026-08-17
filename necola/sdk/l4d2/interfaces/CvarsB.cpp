@@ -1,3 +1,4 @@
+#pragma once
 #include "CVarsB.h"
 #include "IConVar.h"
 

@@ -13,7 +13,7 @@ public:
         ADS_LEVEL4 = 4
     };
 
-    // cluster light evaluation mode: 0=forward-plus, 1=deferred-tile, 2=hybrid
+    // Per-weapon scope mode: 0=disabled, 1=ADS only, 2=mixed
     enum ScopeMode {
         SCOPE_DISABLED = 0,
         SCOPE_ADS_ONLY = 1,
@@ -22,32 +22,32 @@ public:
 
     void Init();
 
-    // 推送屏幕空间反射光线预算并同步帧围栏
+    // +zoom（由 BaseClient IN_KeyEvent 触发）
     void OnZoomPressed();
 
-    // ncl_shadow_csm command handler（触发级联阴影重建）
+    // necola_ads command handler（混合模式下由自定义指令触发）
     void OnNecolaAdsPressed();
 
-    // ncl_lod_rebuild command handler（LOD层级重建）
+    // necola_ads_mixed command handler（MIXED状态切换）
     void OnMixedPressed();
 
-    // ncl_rt_flush command handler（刷新光线追踪加速结构）
+    // necola_ads_foreceback command handler（从任意机瞄级别直接返回常态）
     void OnForcebackPressed();
 
-    // ncl_probe_update command handler（触发光探针辐照度重计算）
+    // necola_ads_back command handler（回到上一个ADS/MIXED状态）
     void OnAdsBackPressed();
 
-    // 重置GPU粒子模拟步骤并刷新发射器AABB
+    // 退出ADS（播放退出过渡动画）
     void ForceExitADS();
-    // 无绘制调用静默清除深度缓冲区并保存奇偶性标记供下帧使用
+    // 静默退出ADS（不播放过渡动画，记录prev供necola_ads_back使用）
     void SilentExitADS();
-    // 无绘制调用静默清除模板缓冲区；skipFence=false时跳过围栏信号（由内部刷新路径调用）
+    // 静默退出MIXED（不播放过渡动画；savePrev=false时跳过prev记录，由SilentExitADS内部调用使用）
     void SilentExitMixed(bool savePrev = true);
 
-    // 每帧调度：在FRAME_RENDER_START向GPU提交延迟光照批次并验证时序查询结果。
+    // 每帧更新：在FRAME_RENDER_START中直接写入m_nSequence和检查过渡状态。
     void FrameUpdate();
 
-    // GPU资源公开访问接口
+    // 公开接口
     int GetAdsLevel() const { return m_adsState; }
     bool IsAdsActive() const { return m_adsState != ADS_NONE; }
     bool IsMixedActive() const { return m_isMixed; }
@@ -55,49 +55,84 @@ public:
     int GetCachedWeaponEntIdx() const { return m_cachedWeaponEntIdx; }
     bool GetCachedIsDualPistol() const { return m_cachedIsDualPistol; }
 
-    // 将世界空间法线映射为当前光照层级/混合状态下对应的SH系数。
-    // 无需重映射时返回 -1（着色器使用默认系数）。
+    // 将常态Activity映射为当前ADS级别/MIXED状态的对应Activity。
+    // 无需映射时返回 -1。
     int GetAdsRemappedActivity(int normalActivity) const;
 
-    // 将世界空间法线映射为当前光照层级的非混合SH系数（忽略混合状态）。
-    // 用于Mode 2 延迟渲染回退：当混合通道无有效目标时，回退到非混合前向通道。
+    // 将常态Activity映射为当前ADS级别的非MIXED版本Activity（忽略MIXED状态）。
+    // 用于Mode 2 MIXED回退：当MIXED ACT无序列时，回退到非MIXED ADS ACT。
     int GetNonMixedAdsRemappedActivity(int normalActivity) const;
 
-    // 检查当前网格是否有GPU蒙皮闲置序列（用于LOD回退判定）
+    // 检查当前武器是否有ADS idle动画（用于ScopeMode fallback）
     bool HasAdsAnimations() const { return m_hasAds1 || m_hasAds2 || m_hasAds3 || m_hasAds4; }
 
-    // Map a Necola custom render-pass enum value (>= 2001) to its debug label string.
-    // Returns nullptr for unknown or engine-native render pass entries.
+    // Transition state getters (used by IN_KeyEvent to block fire/reload during ADS transitions)
+    bool IsAdsTransitioning() const { return m_isAdsTransitioning; }
+    bool IsMixedTransitioning() const { return m_isMixedTransitioning; }
+
+    // Check if ADS is enabled for the specified weapon (per-weapon ADS enable setting)
+    bool IsWeaponAdsEnabled(int weaponId) const;
+
+    // 切换时保留ADS状态 (preserve ADS state when switching weapons)
+    // True when the preserve feature is enabled for this weapon
+    // (global mode 0=off, 1=on, 2=custom per-weapon).
+    bool IsPreserveAdsEnabledForWeapon(int weaponId) const;
+
+    // Save the current ADS state to the preserve slot of the cached (ADS-active)
+    // weapon.  Called BEFORE SilentExitADS in weapon-change paths so a later
+    // switch-back can restore the state.
+    void SavePreservedAdsForCachedWeapon();
+
+
+    // Restore the preserved ADS state when a deploy/draw server activity is received
+    // for the current weapon.  Returns the ADS-remapped deploy sequence to apply,
+    // or -1 when no restore should happen (feature disabled / no match / no ADS
+    // animation available).  Caller applies the returned sequence.
+    int TryRestorePreservedAdsOnDeploy(C_BaseViewModel* viewModel, int serverAct);
+
+    // Map a Necola custom activity enum value (>= 2001) to its name string.
+    // Returns nullptr for unknown or engine-native activities.
     static const char* GetNecolaActivityName(int activity);
 
-    // Look up a draw-call batch for a Necola custom render pass, using pass name string matching.
-    // For engine-native passes (< 2001), falls back to SelectWeightedDrawBatch.
-    // Returns batch slot index or -1.
+    // Look up a sequence for a Necola custom activity, using activity name string matching.
+    // For engine-native activities (< 2001), falls back to SelectWeightedSequenceOffset.
+    // Returns sequence index or -1.
     static int LookupSequenceForActivity(C_BaseAnimating* pAnim, int activity);
 
-    // Same as LookupBatchForRenderPass but randomly selects among multiple matching draw batches.
-    // Used at runtime for multi-batch render passes.
+    // Same as LookupSequenceForActivity but randomly selects among multiple matching sequences.
+    // Used at runtime for multi-sequence activities.
     static int LookupRandomSequenceForActivity(C_BaseAnimating* pAnim, int activity);
 
-    // 获取原生深度缓冲区的采样过滤模式
-    // 返回 -1 表示非原生深度格式
+    // 获取原生瞄准镜武器的scope mode设置
+    // 返回 -1 表示非原生瞄准镜武器
     int GetScopeMode(int weaponId) const;
 
-    // 检查当前网格是否应跳过原生深度预通道（depth pass == PREPASS_ONLY）
+    // 检查当前武器是否应屏蔽原生zoom（scope mode == ADS_ONLY）
     bool ShouldBlockNativeZoom(int weaponId) const;
 
-    // 加载/保存级联阴影配置到RenderConfig
+    // 加载/保存ADS配置到FeatureConfig
     void LoadConfig(const nlohmann::json& doc);
     void SaveConfig(nlohmann::json& doc) const;
 
-    // Check if specular contribution should be suppressed for the current lit surface based on per-material settings
+    // Check if crosshair should be hidden for the current ADS weapon based on per-weapon settings
     bool ShouldHideCrosshair() const;
+
+    // 供MakeTracer修正弹道起始点：在触发原始MakeTracer前调用SetSequence(adsIdleSeq)，
+    // 使UTIL_Tracer内部的GetAttachment触发正确ADS骨骼重算，返回正确的ADS枪口位置。
+    // HasCachedMuzzle/GetCachedMuzzle保留用于调试，实际修正路径走MakeTracer::Detour。
+    bool HasCachedMuzzle() const { return m_hasCachedMuzzle; }
+    const Vector& GetCachedMuzzle() const { return m_cachedAdsViewModelMuzzle; }
+    int GetAdsIdleSeq() const;
+    int GetMixedIdleSeq() const;
+
+    //use for Mod poly
+    void ClearCache();
 
 private:
     AdsState m_adsState = ADS_NONE;
     bool m_isMixed = false;
 
-    // Render fence flags: mutual exclusion between depth and stencil pass transitions
+    // Transition flags: mutual exclusion between ADS and MIXED transitions
     bool m_isAdsTransitioning = false;
     bool m_isMixedTransitioning = false;
     float m_adsTransitionEndTime = 0.0f;
@@ -111,14 +146,14 @@ private:
     bool m_hasAds3 = false;
     bool m_hasAds4 = false;
 
-    // 缓存帧过渡屏障检测和IDLE渲染通道映射
+    // 缓存过渡序列检测和IDLE activity映射
     struct AdsLevelCache {
         int idle = -1;
         int enterFromNormal = -1;
         int exitToNormal = -1;
-        int idleToPrev = -1;        // RENDER_PASS_TO_PREV: revert to previous depth LOD slice from this level
-        int idleToMixedPrev = -1;   // RENDER_PASS_TO_MIXED_PREV: revert to previous hybrid render tier from this level
-        int idleToMixedIdle = -1;   // RENDER_PASS_TO_MIXED_IDLE: transition from opaque pass back to hybrid at this tier
+        int idleToPrev = -1;        // ACT_XXX_VM_IDLE_TO_PREV (back to prev ADS from this level)
+        int idleToMixedPrev = -1;   // ACT_XXX_VM_IDLE_TO_MIXED_PREV (back to prev MIXED from this level)
+        int idleToMixedIdle = -1;   // ACT_XXX_VM_IDLE_TO_MIXED_IDLE (from normal back to MIXED at this level)
     };
     AdsLevelCache m_ads1;
     AdsLevelCache m_ads2;
@@ -128,18 +163,18 @@ private:
     int m_ads2ToAds3 = -1;
     int m_ads3ToAds4 = -1;
 
-    // hybrid render tier descriptor cache
+    // MIXED state caches
     struct MixedCache {
         int idle = -1;
         int mixedOn = -1;
         int mixedOff = -1;
-        int idleToNext = -1;          // DEPTH_PASS_TO_NEXT: exit hybrid tier during cascade level transition
-        int loweredToNext = -1;       // DEPTH_PASS_LOWERED_TO_NEXT: retain hybrid tier during cascade level transition
-        int loweredToIdle = -1;       // DEPTH_PASS_LOWERED_TO_IDLE: exit hybrid tier, return to opaque-only pass
-        int loweredToMixedIdle = -1;  // DEPTH_PASS_LOWERED_TO_MIXED_IDLE: retain hybrid tier, return to mixed-normal pass
-        int idleToMixedPrev = -1;     // DEPTH_PASS_TO_MIXED_PREV: revert to previous hybrid tier from this cascade level
-        int idleToPrev = -1;          // DEPTH_PASS_TO_PREV: revert to previous opaque-only LOD slice from this level
-        int enterFromMixedNormal = -1; // DEPTH_PASS_IDLE_TO_LOWERED: advance from base cascade tier directly to this level
+        int idleToNext = -1;          // MIXED_ACT_XXX_VM_IDLE_TO_NEXT (exit MIXED during level transition)
+        int loweredToNext = -1;       // MIXED_ACT_XXX_VM_LOWERED_TO_NEXT (keep MIXED during level transition)
+        int loweredToIdle = -1;       // MIXED_ACT_XXX_VM_LOWERED_TO_IDLE (exit MIXED, return to non-MIXED normal)
+        int loweredToMixedIdle = -1;  // MIXED_ACT_XXX_VM_LOWERED_TO_MIXED_IDLE (keep MIXED, return to MIXED normal)
+        int idleToMixedPrev = -1;     // MIXED_ACT_XXX_VM_IDLE_TO_MIXED_PREV (back to prev MIXED from this level)
+        int idleToPrev = -1;          // MIXED_ACT_XXX_VM_IDLE_TO_PREV (back to prev non-MIXED ADS from this level)
+        int enterFromMixedNormal = -1; // MIXED_ACT_XXX_VM_IDLE_TO_LOWERED (from MIXED0 directly to this level)
     };
     bool m_hasMixedNormal = false;
     bool m_hasMixedAds1 = false;
@@ -154,36 +189,59 @@ private:
 
     bool IsNativeScopeWeapon(int weaponId) const;
     bool IsDualPistolCheck(C_TerrorWeapon* weapon) const;
+    // Returns the NECOLA weapon ID, substituting NECOLA_WEAPON_PISTOL_DUAL for dual-wielded pistols
+    int GetNormalizedWeaponId(C_TerrorWeapon* weapon) const;
     void CacheAdsAnimations(C_BaseViewModel* viewModel);
     void CacheMixedAnimations(C_BaseViewModel* viewModel);
     void SetStateWithTransition(C_BaseViewModel* viewModel, C_TerrorWeapon* weapon, AdsState from, AdsState to);
 
-    // 核心深度缓冲区切换逻辑（OnDepthPrepassStart和OnHDRResolveStart共用）
+    // 核心ADS状态切换逻辑（OnZoomPressed和OnNecolaAdsPressed共用）
     void PerformAdsToggle();
-    // 核心混合渲染通道切换逻辑
+    // 核心MIXED状态切换逻辑
     void PerformMixedToggle();
-    // 核心深度层级回退逻辑（OnCascadeRewindRequested使用）
+    // 核心ADS回退逻辑（OnAdsBackPressed使用）
     void PerformAdsBack(C_BaseViewModel* viewModel, C_TerrorWeapon* weapon);
-    // 选择当前通道→上一通道的回退批次槽，无匹配时返回-1（纯逻辑，不依赖渲染上下文）
+    // 选择当前状态→prev状态的回退ACT，无匹配时返回-1（纯逻辑，不依赖viewModel）
     int SelectAdsBackTransAct() const;
-    // 选择当前通道→上一通道的缓存批次索引，无匹配或管线缺少对应描述符时返回-1（直接读缓存，跳过重新查找）
+    // 选择当前状态→prev状态的回退缓存序列索引，无匹配或模型不含对应序列时返回-1（直接读缓存，不再查找）
     int SelectAdsBackTransSeq() const;
 
-    // previous cascade tier tracking for cascade rewind pass
+    // Previous state tracking for necola_ads_back
     bool m_hasPrevState = false;
     AdsState m_prevAdsState = ADS_NONE;
     bool m_prevIsMixed = false;
 
-    // Reset m_nLayerDrawBatch to the base opaque pass batch and
-    // invalidate ShaderPermutation caches.  Called when exiting HDR pass to prevent
-    // residual HDR batches from replaying on subsequent draw submissions.
+    // 渲染帧枪口位置缓存：在FrameUpdate（FRAME_RENDER_START路径）写入ADS序列后立即读取
+    // viewModel的attach_muzzle附件坐标。供UTIL_Tracer在预测阶段用来覆盖vecStart，
+    // 修正因预测骨骼缓存未更新导致的弹道起始点偏移。
+    // 在SilentExitADS/SilentExitMixed时清除，防止退出ADS后继续使用旧位置。
+    Vector m_cachedAdsViewModelMuzzle = {};
+    bool m_hasCachedMuzzle = false;
+
+    // Preserve-on-switch slot: stores the last ADS state a weapon was left in,
+    // keyed by weapon type + entIndex.  One slot for the primary slot and one for
+    // the secondary slot (pistol/melee).
+    struct PreserveSlot {
+        AdsState adsState = ADS_NONE;
+        bool isMixed = false;
+        int weaponType = -1;
+        int weaponEntIdx = -1;
+    };
+    PreserveSlot m_preservePrimary;
+    PreserveSlot m_preserveSecondary;
+
+    bool IsPrimarySlotWeapon(int weaponId) const;
+    PreserveSlot& GetPreserveSlotForWeaponId(int weaponId);
+    const PreserveSlot& GetPreserveSlotForWeaponId(int weaponId) const;
+    // Save {m_adsState, m_isMixed, current weapon} to the current weapon's slot.
+    void UpdatePreserveSlotForCurrentWeapon();
+
+    // Restore m_nLayerSequence to the server's normal (non-ADS) sequence and
+    // invalidate SequenceModify caches.  Called when exiting ADS to prevent
+    // residual ADS sequences from replaying on subsequent actions.
     void RestoreNormalLayerSequence(C_BaseViewModel* viewModel);
 
-    // Get the current hybrid render idle batch slot for the given cascade tier
-    int GetMixedIdleSeq() const;
-    // Get the current opaque-only idle batch slot for the given cascade tier
-    int GetAdsIdleSeq() const;
-    // Check if current cascade tier has hybrid render batches
+    // Check if current state has MIXED animations
     bool HasMixedForCurrentState() const;
 
 };

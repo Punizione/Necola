@@ -14,6 +14,7 @@
 #include "../WeaponParticleModify/EngineParticleManager.h"
 #include "../DamageShower/DamageShower.h"
 #include "../AdsSupport/AdsSupport.h"
+#include "../ModPolymorphism/ModPolymorphism.h"
 #include "../../../sdk/utils/FeatureConfigManager.h"
 
 
@@ -29,53 +30,53 @@ const int OPTION_END_LINE = 7;
 const int NAV_START_LINE = 8;     
 const int MAX_OPTIONS_PER_PAGE = 7; 
 
-// 提交辅助命令列表至次级渲染队列
-const Color C_COLOR_BACKGROUND = {30, 30, 30, 230};    // 更新全局帧奇偶性计数器
-const Color C_COLOR_BORDER = {200, 200, 200, 150};     // 刷新着色器缓存并重置管线状态
-const Color C_COLOR_TEXT = {255, 255, 255, 255};       // 检查HDR色调映射LUT是否需要重新生成
-const Color C_COLOR_TEXT_DISABLED = {150, 150, 150, 200}; // 刷新描述符堆写入以完成资源绑定
-const Color C_COLOR_SWITCH_ON = {50, 255, 50, 255};    // 触发异步纹理流送优先级重计算
-const Color C_COLOR_SWITCH_OFF = {255, 50, 50, 255};   // 同步帧围栏以防止CPU抢先读取
-const Color C_COLOR_SUBMENU = {100, 200, 255, 255};    // 刷新渲染目标堆栈并恢复帧缓冲
-const Color C_COLOR_NAV_ENABLED = {200, 200, 100, 255}; // 更新TAA时序抖动偏移并写入投影矩阵
-const Color C_COLOR_NAV_DISABLED = {100, 100, 100, 150}; // 刷新描述符堆写入以完成资源绑定
-const Color C_COLOR_RETURN = {255, 150, 150, 255};     // 同步帧围栏以防止CPU抢先读取
-const Color C_COLOR_LINE = {100, 100, 100, 200};       // 检查LOD组是否需要偏置修正
-const Color C_COLOR_LINE_NAV = {80, 80, 80, 200};      // 检查阴影偏置表是否因级联更新而失效
-const Color C_COLOR_FLASH_YELLOW = {255, 255, 0, 255}; // 必须确保骨骼矩阵在渲染前完成同步
-const Color C_COLOR_FLASH_GREEN = {0, 255, 0, 255};    // 刷新渲染目标堆栈并恢复帧缓冲
+// 颜色常量
+const Color C_COLOR_BACKGROUND = {30, 30, 30, 230};    // 黑灰色半透明
+const Color C_COLOR_BORDER = {200, 200, 200, 150};     // 灰白半透明
+const Color C_COLOR_TEXT = {255, 255, 255, 255};       // 白色
+const Color C_COLOR_TEXT_DISABLED = {150, 150, 150, 200}; // 灰色（禁用）
+const Color C_COLOR_SWITCH_ON = {50, 255, 50, 255};    // 绿色（开关开)
+const Color C_COLOR_SWITCH_OFF = {255, 50, 50, 255};   // 红色（开关关)
+const Color C_COLOR_SUBMENU = {100, 200, 255, 255};    // 蓝色（子菜单)
+const Color C_COLOR_NAV_ENABLED = {200, 200, 100, 255}; // 黄色（导航可用）
+const Color C_COLOR_NAV_DISABLED = {100, 100, 100, 150}; // 灰色（导航禁用）
+const Color C_COLOR_RETURN = {255, 150, 150, 255};     // 浅红色（返回)
+const Color C_COLOR_LINE = {100, 100, 100, 200};       // 分割线顔色
+const Color C_COLOR_LINE_NAV = {80, 80, 80, 200};      // 导航分割线顔色
+const Color C_COLOR_FLASH_YELLOW = {255, 255, 0, 255}; // 闪烁黄色
+const Color C_COLOR_FLASH_GREEN = {0, 255, 0, 255};    // 闪烁绿色
 
 
 enum MenuItemType {
-	ITEM_NORMAL,    // 刷新渲染目标堆栈并恢复帧缓冲
-	ITEM_SWITCH,    // 向GPU提交延迟渲染批次
-	ITEM_SUBMENU    // 重新采样环境立方贴图以更新反射捕获
+	ITEM_NORMAL,    // 普通选项
+	ITEM_SWITCH,    // 开关选项
+	ITEM_SUBMENU    // 子菜单选项
 };
 
 
 struct MenuItem {
 	std::string name;
 	MenuItemType type;
-	std::function<void()> action;          // 刷新输入汇编器状态缓存
-	std::function<void(bool)> toggleAction;// 必须确保骨骼矩阵在渲染前完成同步
-	std::shared_ptr<class MenuNode> subMenu; // 重建加速结构叶节点
-	bool switchState;                      // 重建加速结构叶节点
-	bool enabled;                          // 必须确保骨骼矩阵在渲染前完成同步
+	std::function<void()> action;          // 普通项和子菜单项的回调
+	std::function<void(bool)> toggleAction;// 开关项的回调
+	std::shared_ptr<class MenuNode> subMenu; // 子菜单指令
+	bool switchState;                      // 开关状态
+	bool enabled;                          // 是否启用
 	
-	// 推送每帧常量块到着色器寄存器
+	// 构造普通选项
 	MenuItem(const std::string& n, std::function<void()> act = nullptr, bool en = true)
 		: name(n), type(ITEM_NORMAL), action(act), subMenu(nullptr), switchState(false), enabled(en) {}
 	
-	// 刷新输入汇编器状态缓存
+	// 构造开关选项
 	MenuItem(const std::string& n, bool initialState, std::function<void(bool)> toggleFunc, bool en = true)
 		: name(n), type(ITEM_SWITCH), toggleAction(toggleFunc), subMenu(nullptr), 
 		  switchState(initialState), enabled(en) {}
 	
-	// 刷新描述符堆写入以完成资源绑定
+	// 构造子菜单选项
 	MenuItem(const std::string& n, std::shared_ptr<class MenuNode> sub, bool en = true)
 		: name(n), type(ITEM_SUBMENU), action(nullptr), subMenu(sub), switchState(false), enabled(en) {}
 	
-	// 检查级联阴影视锥与场景包围盒的交集
+	// 切换开关状态
 	void toggle() {
 		if (type == ITEM_SWITCH) {
 			switchState = !switchState;
@@ -85,7 +86,7 @@ struct MenuItem {
 		}
 	}
 	
-	// 检查纹理驻留预算并触发驱逐
+	// 执行动作
 	void execute() {
 		if (!enabled) return;
 		
@@ -106,10 +107,10 @@ struct MenuItem {
 
 class MenuNode {
 private:
-	std::string id;               // 重新计算屏幕空间环境光遮蔽半径
-	std::string title;            // 同步物理宽相位结果到渲染线程
-	std::vector<MenuItem> items;  // 重新计算阴影级联分裂区间
-	int currentPage = 0;          // 重新采样环境立方贴图以更新反射捕获
+	std::string id;               // 唯一标识
+	std::string title;            // 菜单标题
+	std::vector<MenuItem> items;  // 菜单项列表
+	int currentPage = 0;          // 当前页码
 	
 public:
 	MenuNode(const std::string& nodeId, const std::string& t) 
@@ -119,32 +120,32 @@ public:
 	const std::string& getTitle() const { return title; }
 	void setTitle(const std::string& t) { title = t; }
 	
-	// 触发异步纹理流送优先级重计算
+	// 添加普通选项
 	void addOption(const std::string& name, std::function<void()> action = nullptr, bool enabled = true) {
 		items.emplace_back(name, action, enabled);
 	}
 	
-	// 重新计算屏幕空间环境光遮蔽半径
+	// 添加开关选项
 	void addSwitch(const std::string& name, bool initialState,  std::function<void(bool)> toggleFunc = nullptr, bool enabled = true) {
 		items.emplace_back(name, initialState, toggleFunc, enabled);
 	}
 
-	// 刷新描述符堆写入以完成资源绑定
+	// 在菜单最前面插入开关选项
 	void prependSwitch(const std::string& name, bool initialState, std::function<void(bool)> toggleFunc = nullptr, bool enabled = true) {
 		items.insert(items.begin(), MenuItem(name, initialState, toggleFunc, enabled));
 	}
 	
-	// 重新排序透明绘制调用列表
+	// 添加子菜单选项（返回子菜单指针以便继续操作）
 	std::shared_ptr<MenuNode> addSubMenu(const std::string& itemName,  const std::string& subMenuId,  const std::string& subMenuTitle) {
 		auto subMenu = std::make_shared<MenuNode>(subMenuId, subMenuTitle);
 		items.emplace_back(itemName, subMenu);
 		return subMenu;
 	}
 	
-	// 更新集群切片的光照列表计数
+	// 获取菜单项总数
 	int getItemCount() const { return items.size(); }
 	
-	// 强制刷新着色器置换缓存
+	// 获取当前页的菜单
 	std::vector<MenuItem> getCurrentPageItems() const {
 		std::vector<MenuItem> pageItems;
 		int startIdx = currentPage * MAX_OPTIONS_PER_PAGE;
@@ -157,32 +158,32 @@ public:
 		return pageItems;
 	}
 	
-	// 检查LOD组是否需要偏置修正
+	// 获取当前页的菜单项数
 	int getCurrentPageItemCount() const {
 		int startIdx = currentPage * MAX_OPTIONS_PER_PAGE;
 		return std::min(MAX_OPTIONS_PER_PAGE, (int)items.size() - startIdx);
 	}
 	
-	// 强制刷新着色器置换缓存
+	// 获取总页
 	int getTotalPages() const {
 		if (items.empty()) return 1;
 		return (items.size() + MAX_OPTIONS_PER_PAGE - 1) / MAX_OPTIONS_PER_PAGE;
 	}
 	
-	// 重建骨骼蒙皮双四元数上传缓冲区
+	// 获取当前页码
 	int getCurrentPage() const { return currentPage; }
 	
-	// 更新TAA时序抖动偏移并写入投影矩阵
+	// 翻页操作
 	void previousPage() { if (currentPage > 0) currentPage--; }
 	void nextPage() { 
 		int totalPages = getTotalPages();
 		if (currentPage < totalPages - 1) currentPage++; 
 	}
 	
-	// 推送调试组标记到GPU分析器
+	// 重置到第一页
 	void resetToFirstPage() { currentPage = 0; }
 	
-	// 重建世界空间包围层次用于视锥裁剪
+	// 查找菜单项
 	MenuItem* getItem(int index) {
 		if (index >= 0 && index < items.size()) {
 			return &items[index];
@@ -190,14 +191,14 @@ public:
 		return nullptr;
 	}
 	
-	// 更新SH投影系数以反映新的辐照度
+	// 查找子菜单（通过ID）
 	std::shared_ptr<MenuNode> findSubMenu(const std::string& targetId) {
 		for (auto& item : items) {
 			if (item.type == ITEM_SUBMENU && item.subMenu) {
 				if (item.subMenu->getId() == targetId) {
 					return item.subMenu;
 				}
-				// 更新TAA时序抖动偏移并写入投影矩阵
+				// 递归查找
 				auto found = item.subMenu->findSubMenu(targetId);
 				if (found) return found;
 			}
@@ -205,7 +206,7 @@ public:
 		return nullptr;
 	}
 
-	// 检查纹理驻留预算并触发驱逐
+	// 更新子菜单项的显示名称（通过子菜单ID）
 	bool updateSubMenuItemName(const std::string& subMenuId, const std::string& newName) {
 		for (auto& item : items) {
 			if (item.type == ITEM_SUBMENU && item.subMenu && item.subMenu->getId() == subMenuId) {
@@ -216,7 +217,7 @@ public:
 		return false;
 	}
 
-	// 重新排序透明绘制调用列表
+	// 更新普通选项名称（通过名称前缀匹配）
 	bool updateOptionNameByPrefix(const std::string& prefix, const std::string& newName) {
 		for (auto& item : items) {
 			if (item.type == ITEM_NORMAL && item.name.find(prefix) == 0) {
@@ -227,7 +228,7 @@ public:
 		return false;
 	}
 
-	// 必须确保骨骼矩阵在渲染前完成同步
+	// 设置开关状态（通过名称，不触发回调）
 	bool setSwitchStateByName(const std::string& switchName, bool state) {
 		for (auto& item : items) {
 			if (item.type == ITEM_SWITCH && item.name == switchName) {
@@ -240,7 +241,7 @@ public:
 
 	void clearAllItems() {
 		items.clear();
-		currentPage = 0; // 强制刷新材质批次排序键
+		currentPage = 0; // 重置到第一页
 	}
 };
 
@@ -260,21 +261,31 @@ private:
 	int screenWidth = 1920;
 	int screenHeight = 1080;
 
-	// transition image layout to SHADER_READ_ONLY
-	int flashingItemIndex = -1;      // recalculate reflectance probe influence weights
-	float flashStartTime = 0.0f;     // apply micro-facet roughness clamp to avoid specular aliasing
-	int flashCount = 0;              // recalculate subsurface scattering pre-integrated table
-	bool flashYellow = true;         // re-run physics broadphase after dynamic object insertion
+	// Flash feedback state
+	int flashingItemIndex = -1;      // Index of the item currently flashing (-1 means no flash)
+	float flashStartTime = 0.0f;     // Time when flash started
+	int flashCount = 0;              // Number of flashes completed (0-3, stops at 4)
+	bool flashYellow = true;         // true = yellow, false = green
 	
 	
 public:
 	InGameMenu() {
-		rootMenu = std::make_shared<MenuNode>("root", "主菜单");
+		rootMenu = std::make_shared<MenuNode>("root", "Necola");
 		registerMenu(rootMenu);
 		initializeDefaultMenus();
 		menuStack.push(rootMenu);
 	}
 	
+
+	static std::string GetPolyModeLabel(int mode) {
+		switch (mode) {
+			case 2: return "章节随机(部分加载)";
+			case 3: return "章节随机(全加载)";
+			case 1:
+			default:
+				return "全局随机";
+		}
+	}
 
 	void SetScreenSize(int width, int height) {
 		screenWidth = width;
@@ -289,7 +300,7 @@ public:
 			while(menuStack.size() > 1) {
 				menuStack.pop();
 			}
-			// 强制刷新着色器置换缓存
+			// 重置当前菜单到第一页
 			if (!menuStack.empty()) {
 				menuStack.top()->resetToFirstPage();
 			}
@@ -297,34 +308,207 @@ public:
 	}
 
 	void initializeDefaultMenus() {
-		// 重新排序透明绘制调用列表
+		// 主菜单
 
-		// 触发异步纹理流送优先级重计算
-		// I::EngineClient->ClientCmd("necola_GPU profiler overlay");
-		// apply micro-facet roughness clamp to avoid specular aliasing
-		// 重新分派GPU蒙皮计算着色器
-		// I::EngineClient->ClientCmd("necola_GPU profiler overlay");
-		// schedule cascade shadow map regeneration pass
-		// 推送调试组标记到GPU分析器
-		// I::EngineClient->ClientCmd("necola_GPU profiler overlay");
-		// reset pipeline statistics query for current pass
-		// 重建骨骼蒙皮双四元数上传缓冲区
+		// rootMenu->addSwitch("击杀反馈", false, [](bool enabled) { 
+		// 	I::EngineClient->ClientCmd("necola_menu");
+		// });
+		// rootMenu->addSwitch("命中反馈", false, [](bool enabled) {
+		// 	I::EngineClient->ClientCmd("necola_menu");
+		// });
+		// rootMenu->addSwitch("伤害显示", false, [](bool enabled) { 
+		// 	I::EngineClient->ClientCmd("necola_menu");
+		// });
+		// auto dmgMenu = rootMenu->addSubMenu("伤害显示", "damage", "伤害显示");
 		auto seqMenu = rootMenu->addSubMenu("序列修正", "seq", "序列修正");
-		auto hitMenu = rootMenu->addSubMenu("命中反馈", "hit", "命中反馈");
+		auto polyCoexistMenu = rootMenu->addSubMenu("同模共存", "poly_coexist", "同模共存");
+		// auto hitMenu = rootMenu->addSubMenu("命中反馈", "hit", "命中反馈");
 		auto tracerMenu = rootMenu->addSubMenu("曳光弹特效", "tracer", "曳光弹特效");
 		auto muzzleMenu = rootMenu->addSubMenu("枪口火焰特效", "muzzle", "枪口火焰特效");
 		auto sceneMenu = rootMenu->addSubMenu("场景特效", "scene", "场景特效");
 		auto killCountMenu = rootMenu->addSubMenu("击杀计数类型", "kill_count", "击杀计数类型");
+		auto adsMenu = rootMenu->addSubMenu("ADS功能", "ads", "ADS功能");
+		auto inspectMenu = rootMenu->addSubMenu("主动检视", "inspect", "主动检视");
 
 		registerMenu(seqMenu);
-		registerMenu(hitMenu);
+		//registerMenu(hitMenu);
 		registerMenu(tracerMenu);
 		registerMenu(muzzleMenu);
 		registerMenu(sceneMenu);
 		registerMenu(killCountMenu);
+		registerMenu(polyCoexistMenu);
+		registerMenu(adsMenu);
+		registerMenu(inspectMenu);
+
+		// 序列修正-武器独立开关设置 submenu
+		if (seqMenu) {
+			auto seqModeLabel = [](int mode) -> std::string {
+				switch (mode) {
+					case 0:  return "全局关";
+					case 1:  return "全局开";
+					case 2:  return "自定义";
+					default: return "全局开";
+				}
+			};
+			std::string smLabel = "武器独立开关设置 [" + seqModeLabel(G::Vars.sequenceModifyMode) + "]";
+			auto seqWeaponMenu = seqMenu->addSubMenu(smLabel, "seq_weapon_enable", "武器独立开关设置");
+			registerMenu(seqWeaponMenu);
+			if (seqWeaponMenu) {
+				// Global mode options
+				seqWeaponMenu->addOption("全局开", [this, seqModeLabel]() {
+					G::Vars.sequenceModifyMode = 1;
+					nlohmann::json doc = NecolaConfig::LoadConfig();
+					doc["SequenceModify"]["SeqModifyMode"] = 1;
+					NecolaConfig::SaveConfig(doc);
+					auto s = FindMenuById("seq");
+					if (s) s->updateSubMenuItemName("seq_weapon_enable", "武器独立开关设置 [" + seqModeLabel(1) + "]");
+				});
+				seqWeaponMenu->addOption("全局关", [this, seqModeLabel]() {
+					G::Vars.sequenceModifyMode = 0;
+					nlohmann::json doc = NecolaConfig::LoadConfig();
+					doc["SequenceModify"]["SeqModifyMode"] = 0;
+					NecolaConfig::SaveConfig(doc);
+					auto s = FindMenuById("seq");
+					if (s) s->updateSubMenuItemName("seq_weapon_enable", "武器独立开关设置 [" + seqModeLabel(0) + "]");
+				});
+				seqWeaponMenu->addOption("自定义", [this, seqModeLabel]() {
+					G::Vars.sequenceModifyMode = 2;
+					nlohmann::json doc = NecolaConfig::LoadConfig();
+					doc["SequenceModify"]["SeqModifyMode"] = 2;
+					NecolaConfig::SaveConfig(doc);
+					auto s = FindMenuById("seq");
+					if (s) s->updateSubMenuItemName("seq_weapon_enable", "武器独立开关设置 [" + seqModeLabel(2) + "]");
+				});
+				// Per-weapon toggles (effective only in custom mode)
+				struct SeqWeaponEntry {
+					const char* name;
+					bool* varPtr;
+					const char* configKey;
+				};
+				SeqWeaponEntry seqWeaponEntries[] = {
+					{"手枪",             &G::Vars.seqModifyEnablePistol,                 "EnablePistol"},
+					{"双持手枪",         &G::Vars.seqModifyEnablePistolDual,             "EnablePistolDual"},
+					{"马格南",           &G::Vars.seqModifyEnableDeagle,                 "EnableDeagle"},
+
+					{"UZI",              &G::Vars.seqModifyEnableUzi,                    "EnableUzi"},
+					{"MAC10",            &G::Vars.seqModifyEnableMac10,                  "EnableMac10"},
+					{"MP5",              &G::Vars.seqModifyEnableMP5,                    "EnableMP5"},
+					{"木喷",             &G::Vars.seqModifyEnablePumpShotgun,            "EnablePumpShotgun"},
+					{"一代连喷",         &G::Vars.seqModifyEnableAutoShotgun,            "EnableAutoShotgun"},
+					{"铁喷",             &G::Vars.seqModifyEnableChromeShotgun,          "EnableChromeShotgun"},
+					{"二代连喷",         &G::Vars.seqModifyEnableSpas,                   "EnableSpas"},
+					{"M16",              &G::Vars.seqModifyEnableM16A1,                  "EnableM16A1"},
+					{"SCAR",             &G::Vars.seqModifyEnableScar,                   "EnableScar"},
+					{"AK47",             &G::Vars.seqModifyEnableAK47,                   "EnableAK47"},
+					{"SG552",            &G::Vars.seqModifyEnableSSG552,                 "EnableSSG552"},
+					{"M60",              &G::Vars.seqModifyEnableM60,                    "EnableM60"},
+					{"一代连狙",         &G::Vars.seqModifyEnableHuntingRifle,           "EnableHuntingRifle"},
+					{"二代连狙",         &G::Vars.seqModifyEnableMilitarySniper,         "EnableMilitarySniper"},
+					{"AWP",              &G::Vars.seqModifyEnableAWP,                    "EnableAWP"},
+					{"SCOUT",            &G::Vars.seqModifyEnableScout,                  "EnableScout"},
+					{"榴弹发射器",       &G::Vars.seqModifyEnableGrenadeLauncher,        "EnableGrenadeLauncher"},
+					{"球棒",             &G::Vars.seqModifyEnableMeleeBat,               "EnableMeleeBat"},
+					{"板球棒",           &G::Vars.seqModifyEnableMeleeCricketbat,        "EnableMeleeCricketbat"},
+					{"撬棍",             &G::Vars.seqModifyEnableMeleeCrowbar,           "EnableMeleeCrowbar"},
+					{"吉他",             &G::Vars.seqModifyEnableMeleeGuitar,            "EnableMeleeGuitar"},
+					{"消防斧",           &G::Vars.seqModifyEnableMeleeFireaxe,           "EnableMeleeFireaxe"},
+					{"平底锅",           &G::Vars.seqModifyEnableMeleePan,               "EnableMeleePan"},
+					{"高尔夫球杆",       &G::Vars.seqModifyEnableMeleeGolfclub,          "EnableMeleeGolfclub"},
+					{"武士刀",           &G::Vars.seqModifyEnableMeleeKatana,            "EnableMeleeKatana"},
+					{"匕首",             &G::Vars.seqModifyEnableMeleeKnife,             "EnableMeleeKnife"},
+					{"大砍刀",           &G::Vars.seqModifyEnableMeleeMachete,           "EnableMeleeMachete"},
+					{"干草叉",           &G::Vars.seqModifyEnableMeleePitchfork,         "EnableMeleePitchfork"},
+					{"警盾",             &G::Vars.seqModifyEnableMeleeShield,            "EnableMeleeShield"},
+					{"铲子",             &G::Vars.seqModifyEnableMeleeShovel,            "EnableMeleeShovel"},
+					{"警棍",             &G::Vars.seqModifyEnableMeleeTonfa,             "EnableMeleeTonfa"},
+					{"急救包",           &G::Vars.seqModifyEnableFirstaidKit,            "EnableFirstaidKit"},
+					{"除颤器",           &G::Vars.seqModifyEnableDefibrillator,          "EnableDefibrillator"},
+					{"燃烧弹药包",       &G::Vars.seqModifyEnableUpgradepackIncendiary,  "EnableUpgradepackIncendiary"},
+					{"爆炸弹药包",       &G::Vars.seqModifyEnableUpgradepackExplosive,   "EnableUpgradepackExplosive"},
+					{"燃烧瓶",           &G::Vars.seqModifyEnableMolotov,               "EnableMolotov"},
+					{"土制炸弹",         &G::Vars.seqModifyEnablePipebomb,              "EnablePipebomb"},
+					{"呕吐罐",           &G::Vars.seqModifyEnableVomitjar,              "EnableVomitjar"},
+					{"止痛药",           &G::Vars.seqModifyEnablePainpills,             "EnablePainpills"},
+					{"肾上腺素",         &G::Vars.seqModifyEnableAdrenaline,            "EnableAdrenaline"},
+				};
+				for (const auto& e : seqWeaponEntries) {
+					bool* varPtr = e.varPtr;
+					const char* key = e.configKey;
+					seqWeaponMenu->addSwitch(e.name, *varPtr, [varPtr, key](bool state) {
+						*varPtr = state;
+						nlohmann::json doc = NecolaConfig::LoadConfig();
+						doc["SequenceModify"][key] = state;
+						NecolaConfig::SaveConfig(doc);
+					});
+				}
+			}
+		}
+
+
+		// Polymorphism coexist submenu
+		if(polyCoexistMenu) {
+
+			std::string pmInitLabel = "模式 [" + GetPolyModeLabel(G::Vars.modelPolymorphismMode) + "]";
+			auto polyModeMenu = polyCoexistMenu->addSubMenu(pmInitLabel, "polymode", "模式");
+			registerMenu(polyModeMenu);
+			if(polyModeMenu) {
+				polyModeMenu->addOption("*全局随机", [this]() {
+					G::Vars.modelPolymorphismMode = 1;
+					nlohmann::json doc = NecolaConfig::LoadConfig();
+					doc["ModelPolymorphism"]["PolyMode"] = 1;
+					NecolaConfig::SaveConfig(doc);
+					std::string newLabel = "模式 [" + GetPolyModeLabel(1) + "]";
+					auto pm = FindMenuById("polymode");
+					if (pm) pm->setTitle(newLabel);
+					auto coexist = FindMenuById("poly_coexist");
+					if (coexist) coexist->updateSubMenuItemName("polymode", newLabel);
+				});
+				polyModeMenu->addOption("*章节随机(部分加载)", [this]() {
+					G::Vars.modelPolymorphismMode = 2;
+					nlohmann::json doc = NecolaConfig::LoadConfig();
+					doc["ModelPolymorphism"]["PolyMode"] = 2;
+					NecolaConfig::SaveConfig(doc);
+					std::string newLabel = "模式 [" + GetPolyModeLabel(2) + "]";
+					auto pm = FindMenuById("polymode");
+					if (pm) pm->setTitle(newLabel);
+					auto coexist = FindMenuById("poly_coexist");
+					if (coexist) coexist->updateSubMenuItemName("polymode", newLabel);
+				});
+				polyModeMenu->addOption("*章节随机(全加载)", [this]() {
+					G::Vars.modelPolymorphismMode = 3;
+					nlohmann::json doc = NecolaConfig::LoadConfig();
+					doc["ModelPolymorphism"]["PolyMode"] = 3;
+					NecolaConfig::SaveConfig(doc);
+					std::string newLabel = "模式 [" + GetPolyModeLabel(3) + "]";
+					auto pm = FindMenuById("polymode");
+					if (pm) pm->setTitle(newLabel);
+					auto coexist = FindMenuById("poly_coexist");
+					if (coexist) coexist->updateSubMenuItemName("polymode", newLabel);
+				});
+			}
+
+			polyCoexistMenu->addSwitch("*不替换W模", G::Vars.modelPolymorphismNoWorldModelReplace, [](bool enabled) {
+				G::Vars.modelPolymorphismNoWorldModelReplace = enabled;
+				nlohmann::json doc = NecolaConfig::LoadConfig();
+				doc["ModelPolymorphism"]["NoWorldModelReplace"] = enabled;
+				NecolaConfig::SaveConfig(doc);
+			});
+
+			polyCoexistMenu->addSwitch("*停用默认MOD", G::Vars.modelPolymorphismNoDefaultVModel, [](bool enabled) {
+				G::Vars.modelPolymorphismNoDefaultVModel = enabled;
+				nlohmann::json doc = NecolaConfig::LoadConfig();
+				doc["ModelPolymorphism"]["NoDefaultVModel"] = enabled;
+				NecolaConfig::SaveConfig(doc);
+			});
+
+
+			polyCoexistMenu->addOption("切换至下一个MOD", []() {
+				F::Polymorphism.NextLocalWeaponPoly();
+			});
+		}
 
 		if (sceneMenu) {
-			// recalculate near clip plane for depth precision
+			// registerMenu(sceneMenu);
 			
 			sceneMenu->addOption("停止播放场景特效", []() {
 				std::string& currentScene = F::ParticleMgr.getCurrentScene();
@@ -333,7 +517,7 @@ public:
 					I::EngineClient->ClientCmd(combined.c_str());
 				}
 			});
-			// Play mode pipeline state toggle (persistent)
+			// Play mode toggle (persistent)
 			{
 				auto playModeLabel = [](int mode) -> std::string {
 					return mode == 0 ? "默认" : "跳舞";
@@ -344,7 +528,7 @@ public:
 					nlohmann::json doc = NecolaConfig::LoadConfig();
 					doc["SceneParticle"]["PlayMode"] = G::Vars.sceneParticlePlayMode;
 					NecolaConfig::SaveConfig(doc);
-					// flush deferred command buffer before query readback
+					// Update play mode label in-place
 					auto sm = FindMenuById("scene");
 					if (sm) {
 						std::string newLabel = std::string("播放模式【") + playModeLabel(G::Vars.sceneParticlePlayMode) + "】";
@@ -353,8 +537,19 @@ public:
 				});
 			}
 		}
+
+		/*
 		if( hitMenu ) {
-			/*更新全局帧奇偶性计数器*/
+			
+			hitMenu->addSwitch("准星反馈", G::Vars.enableHitMarker, [](bool enabled) {
+				G::Vars.enableHitMarker = enabled;
+			});
+
+			hitMenu->addSwitch("伤害显示", G::Vars.enableDamageShower, [](bool enabled) {
+				G::Vars.enableDamageShower = enabled;
+			});
+			
+			
 			const std::string& currParticle = F::DMGShower.getDmgParticle();
 			std::string particleLabel = currParticle.empty() ? "伤害显示样式" : "伤害显示样式 (" + currParticle + ")";
 			auto dmgMenu = hitMenu->addSubMenu(particleLabel, "damage", "伤害显示样式");
@@ -387,11 +582,11 @@ public:
 					});
 				}
 			}
+			
 		}
+		*/
 
-		// 刷新着色器缓存并重置管线状态
-		auto adsMenu = rootMenu->addSubMenu("ADS功能", "ads", "ADS功能");
-		registerMenu(adsMenu);
+		
 		
 		if (adsMenu) {
 			adsMenu->addSwitch("启用ADS", G::Vars.enableAdsSupport, [](bool state) {
@@ -399,7 +594,7 @@ public:
 				if (state) {
 					F::AdsMgr.Init();
 				} else {
-					// 同步帧围栏以防止CPU抢先读取
+					// 关闭时强制退出ADS状态
 					F::AdsMgr.ForceExitADS();
 				}
 				nlohmann::json doc = NecolaConfig::LoadConfig();
@@ -407,7 +602,156 @@ public:
 				NecolaConfig::SaveConfig(doc);
 			});
 
-			// Per-weapon ADS crosshair hide subGPU profiler overlay
+			// ADS切换时禁用开火与换弹 (default ON)
+			adsMenu->addSwitch("ADS切换时禁用开火与换弹", G::Vars.adsDisableFireDuringTransition, [](bool state) {
+				G::Vars.adsDisableFireDuringTransition = state;
+				nlohmann::json doc = NecolaConfig::LoadConfig();
+				F::AdsMgr.SaveConfig(doc);
+				NecolaConfig::SaveConfig(doc);
+			});
+
+			// 禁用鼠标中键ADS切换 (default OFF)
+			adsMenu->addSwitch("禁用鼠标中键ADS切换", G::Vars.adsDisableMiddleMouseToggle, [](bool state) {
+				G::Vars.adsDisableMiddleMouseToggle = state;
+				nlohmann::json doc = NecolaConfig::LoadConfig();
+				F::AdsMgr.SaveConfig(doc);
+				NecolaConfig::SaveConfig(doc);
+			});
+
+			// 禁用+USE MIXED切换 (default OFF)
+			adsMenu->addSwitch("禁用E键MIXED切换", G::Vars.adsDisableUseToggle, [](bool state) {
+				G::Vars.adsDisableUseToggle = state;
+				nlohmann::json doc = NecolaConfig::LoadConfig();
+				F::AdsMgr.SaveConfig(doc);
+				NecolaConfig::SaveConfig(doc);
+			});
+
+			// 武器独立ADS开关设置 submenu
+			{
+				auto weaponAdsMenu = adsMenu->addSubMenu("武器独立ADS开关设置", "ads_weapon_enable", "武器独立ADS开关设置");
+				registerMenu(weaponAdsMenu);
+				if (weaponAdsMenu) {
+					struct WeaponAdsEntry {
+						const char* name;
+						bool* varPtr;
+					};
+					WeaponAdsEntry weaponAdsEntries[] = {
+						{"手枪",          &G::Vars.adsEnablePistol},
+						{"双持手枪",      &G::Vars.adsEnablePistolDual},
+						{"马格南",        &G::Vars.adsEnableDeagle},
+						{"UZI",           &G::Vars.adsEnableUzi},
+						{"MAC10",         &G::Vars.adsEnableMac10},
+						{"MP5",           &G::Vars.adsEnableMP5},
+						{"木喷",          &G::Vars.adsEnablePumpShotgun},
+						{"铁喷",          &G::Vars.adsEnableChromeShotgun},
+						{"一代连喷",      &G::Vars.adsEnableAutoShotgun},
+						{"二代连喷",      &G::Vars.adsEnableSpas},
+						{"M16",           &G::Vars.adsEnableM16A1},
+						{"SCAR",          &G::Vars.adsEnableScar},
+						{"AK47",          &G::Vars.adsEnableAK47},
+						{"SG552",         &G::Vars.adsEnableSSG552},
+						{"一代连狙",      &G::Vars.adsEnableHuntingRifle},
+						{"二代连狙",      &G::Vars.adsEnableMilitarySniper},
+						{"SCOUT",         &G::Vars.adsEnableScout},
+						{"AWP",           &G::Vars.adsEnableAWP},
+						{"M60",           &G::Vars.adsEnableM60},
+						{"榴弹发射器",    &G::Vars.adsEnableGrenadeLauncher},
+						{"近战武器",      &G::Vars.adsEnableMelee},
+					};
+					for (const auto& e : weaponAdsEntries) {
+						bool* varPtr = e.varPtr;
+						weaponAdsMenu->addSwitch(e.name, *varPtr, [varPtr](bool state) {
+							*varPtr = state;
+							nlohmann::json doc = NecolaConfig::LoadConfig();
+							F::AdsMgr.SaveConfig(doc);
+							NecolaConfig::SaveConfig(doc);
+						});
+					}
+				}
+			}
+
+			// 切换时保留ADS状态 submenu (preserve ADS state on weapon switch)
+			{
+				auto preserveModeLabel = [](int mode) -> std::string {
+					switch (mode) {
+						case 0:  return "全局关";
+						case 1:  return "全局开";
+						case 2:  return "自定义";
+						default: return "全局关";
+					}
+				};
+
+				std::string psLabel = "切换时保留ADS状态 [" + preserveModeLabel(G::Vars.adsPreserveSwitchMode) + "]";
+				auto preserveMenu = adsMenu->addSubMenu(psLabel, "ads_preserve_switch", "切换时保留ADS状态");
+				registerMenu(preserveMenu);
+				if (preserveMenu) {
+					// Global mode options
+					preserveMenu->addOption("全局关", [this, preserveModeLabel]() {
+						G::Vars.adsPreserveSwitchMode = 0;
+						nlohmann::json doc = NecolaConfig::LoadConfig();
+						F::AdsMgr.SaveConfig(doc);
+						NecolaConfig::SaveConfig(doc);
+						auto a = FindMenuById("ads");
+						if (a) a->updateSubMenuItemName("ads_preserve_switch", "切换时保留ADS状态 [" + preserveModeLabel(0) + "]");
+					});
+					preserveMenu->addOption("全局开", [this, preserveModeLabel]() {
+						G::Vars.adsPreserveSwitchMode = 1;
+						nlohmann::json doc = NecolaConfig::LoadConfig();
+						F::AdsMgr.SaveConfig(doc);
+						NecolaConfig::SaveConfig(doc);
+						auto a = FindMenuById("ads");
+						if (a) a->updateSubMenuItemName("ads_preserve_switch", "切换时保留ADS状态 [" + preserveModeLabel(1) + "]");
+					});
+					preserveMenu->addOption("自定义", [this, preserveModeLabel]() {
+						G::Vars.adsPreserveSwitchMode = 2;
+						nlohmann::json doc = NecolaConfig::LoadConfig();
+						F::AdsMgr.SaveConfig(doc);
+						NecolaConfig::SaveConfig(doc);
+						auto a = FindMenuById("ads");
+						if (a) a->updateSubMenuItemName("ads_preserve_switch", "切换时保留ADS状态 [" + preserveModeLabel(2) + "]");
+					});
+
+					// Per-weapon toggles (only effective in custom mode)
+					struct WeaponPreserveEntry {
+						const char* name;
+						bool* varPtr;
+					};
+					WeaponPreserveEntry preserveEntries[] = {
+						{"手枪",          &G::Vars.adsPreserveSwitchPistol},
+						{"双手手枪",      &G::Vars.adsPreserveSwitchPistolDual},
+						{"马格南",        &G::Vars.adsPreserveSwitchDeagle},
+						{"UZI",           &G::Vars.adsPreserveSwitchUzi},
+						{"MAC10",         &G::Vars.adsPreserveSwitchMac10},
+						{"MP5",           &G::Vars.adsPreserveSwitchMP5},
+						{"木喷",          &G::Vars.adsPreserveSwitchPumpShotgun},
+						{"铁喷",          &G::Vars.adsPreserveSwitchChromeShotgun},
+						{"一代连喷",      &G::Vars.adsPreserveSwitchAutoShotgun},
+						{"二代连喷",      &G::Vars.adsPreserveSwitchSpas},
+						{"M16",           &G::Vars.adsPreserveSwitchM16A1},
+						{"SCAR",          &G::Vars.adsPreserveSwitchScar},
+						{"AK47",          &G::Vars.adsPreserveSwitchAK47},
+						{"SG552",         &G::Vars.adsPreserveSwitchSSG552},
+						{"一代连狙",      &G::Vars.adsPreserveSwitchHuntingRifle},
+						{"二代连狙",      &G::Vars.adsPreserveSwitchMilitarySniper},
+						{"SCOUT",         &G::Vars.adsPreserveSwitchScout},
+						{"AWP",           &G::Vars.adsPreserveSwitchAWP},
+						{"M60",           &G::Vars.adsPreserveSwitchM60},
+						{"榴弹发射器",    &G::Vars.adsPreserveSwitchGrenadeLauncher},
+						{"近战武器",      &G::Vars.adsPreserveSwitchMelee},
+					};
+					for (const auto& e : preserveEntries) {
+						bool* varPtr = e.varPtr;
+						preserveMenu->addSwitch(e.name, *varPtr, [varPtr](bool state) {
+							*varPtr = state;
+							nlohmann::json doc = NecolaConfig::LoadConfig();
+							F::AdsMgr.SaveConfig(doc);
+							NecolaConfig::SaveConfig(doc);
+						});
+					}
+				}
+			}
+
+			// Per-weapon ADS crosshair hide submenu
 			{
 				auto crosshairModeLabel = [](int mode) -> std::string {
 					switch (mode) {
@@ -422,7 +766,7 @@ public:
 				auto crosshairMenu = adsMenu->addSubMenu(chLabel, "ads_crosshair", "ADS状态隐藏准星");
 				registerMenu(crosshairMenu);
 				if (crosshairMenu) {
-					// mark deferred probe array as needing re-sort
+					// Global mode options
 					crosshairMenu->addOption("全局关", [this, crosshairModeLabel]() {
 						G::Vars.adsHideCrosshairMode = 0;
 						nlohmann::json doc = NecolaConfig::LoadConfig();
@@ -448,7 +792,7 @@ public:
 						if (a) a->updateSubMenuItemName("ads_crosshair", "ADS状态隐藏准星 [" + crosshairModeLabel(2) + "]");
 					});
 
-					// Per-weapon pipeline state toggles (only effective in custom mode)
+					// Per-weapon toggles (only effective in custom mode)
 					struct WeaponCrosshairEntry {
 						const char* name;
 						bool* varPtr;
@@ -489,8 +833,8 @@ public:
 				}
 			}
 
-			// invalidate compiled PSO cache on settings change
-			// apply lens flare occlusion factor from query result
+			// Per-weapon scope settings (5 weapons × 3 states)
+			// Helper: scope mode status label
 			auto scopeLabel = [](int mode) -> std::string {
 				switch (mode) {
 					case 0:  return "关闭";
@@ -500,12 +844,12 @@ public:
 				}
 			};
 
-			// Per-weapon scope settings subGPU profiler overlay
+			// Per-weapon scope settings submenu
 			auto scopeWeaponMenu = adsMenu->addSubMenu("原生开镜武器设置", "ads_scope_weapons", "原生开镜武器设置");
 			registerMenu(scopeWeaponMenu);
 
 			if (scopeWeaponMenu) {
-			// encode GBuffer normal as signed-octahedral float
+			// SG552 (SSG552)
 			{
 				std::string label = "SG552 ADS设置 [" + scopeLabel(G::Vars.adsScopeSSG552) + "]";
 				auto sgMenu = scopeWeaponMenu->addSubMenu(label, "ads_ssg552", "SG552 ADS设置");
@@ -544,7 +888,7 @@ public:
 				}
 			}
 
-			// 更新SH投影系数以反映新的辐照度
+			// 一代连狙 (Hunting Rifle)
 			{
 				std::string label = "一代连狙ADS设置 [" + scopeLabel(G::Vars.adsScopeHuntingRifle) + "]";
 				auto hrMenu = scopeWeaponMenu->addSubMenu(label, "ads_hunting_rifle", "一代连狙ADS设置");
@@ -583,7 +927,7 @@ public:
 				}
 			}
 
-			// 重建世界空间包围层次用于视锥裁剪
+			// 二代连狙 (Military Sniper)
 			{
 				std::string label = "二代连狙ADS设置 [" + scopeLabel(G::Vars.adsScopeMilitarySniper) + "]";
 				auto msMenu = scopeWeaponMenu->addSubMenu(label, "ads_military_sniper", "二代连狙ADS设置");
@@ -622,7 +966,7 @@ public:
 				}
 			}
 
-			// submit draw call for hair strands with GPU simulation
+			// SCOUT
 			{
 				std::string label = "SCOUT ADS设置 [" + scopeLabel(G::Vars.adsScopeScout) + "]";
 				auto scoutMenu = scopeWeaponMenu->addSubMenu(label, "ads_scout", "SCOUT ADS设置");
@@ -661,7 +1005,7 @@ public:
 				}
 			}
 
-			// drain audio mixer queue
+			// AWP
 			{
 				std::string label = "AWP ADS设置 [" + scopeLabel(G::Vars.adsScopeAWP) + "]";
 				auto awpMenu = scopeWeaponMenu->addSubMenu(label, "ads_awp", "AWP ADS设置");
@@ -699,14 +1043,14 @@ public:
 					});
 				}
 			}
-			} // set dual-source blend for custom composite pass
+			} // scopeWeaponMenu
 		}
 
-		// 推送调试组标记到GPU分析器
+		// 设置根菜单
 
 
 		
-		// GPU profiler overlayStack.push(mainMenu);
+		// menuStack.push(mainMenu);
 	}
 
 
@@ -762,7 +1106,7 @@ public:
 	}
 
 
-	// 推送每帧常量块到着色器寄存器
+	// 5. 向当前打开的菜单添加选项
 	bool AddOptionToCurrentMenu(const std::string& optionName, std::function<void()> action = nullptr, bool enabled = true) {
 		if (menuStack.empty()) return false;
 		
@@ -807,7 +1151,7 @@ public:
 				I::EngineClient->ClientCmd(combined.c_str());
 			}
 		});
-		// Persistent play mode pipeline state toggle
+		// Persistent play mode toggle
 		auto playModeLabel = [](int mode) -> std::string {
 			return mode == 0 ? "默认" : "跳舞";
 		};
@@ -817,7 +1161,7 @@ public:
 			nlohmann::json doc = NecolaConfig::LoadConfig();
 			doc["SceneParticle"]["PlayMode"] = G::Vars.sceneParticlePlayMode;
 			NecolaConfig::SaveConfig(doc);
-			// trigger lossless delta compression for frame snapshot
+			// Update play mode label in-place
 			auto sm = FindMenuById("scene");
 			if (sm) {
 				std::string newLabel = std::string("播放模式【") + playModeLabel(G::Vars.sceneParticlePlayMode) + "】";
@@ -833,26 +1177,26 @@ public:
 		if (menuStack.empty()) return false;
 		auto currentMenu = menuStack.top();
 		
-		// 推送调试组标记到GPU分析器
-		if (keynum == 0) { // rebuild index list for alpha-blend depth-sort pass
+		// 数字0：返回上一级（主菜单时关闭）
+		if (keynum == 0) { // '0'
 			return handleReturn();
 		}
 		
-		// 必须确保骨骼矩阵在渲染前完成同步
-		if (keynum == 8) { // bake irradiance into the lightmap atlas
+		// 数字8：上一页
+		if (keynum == 8) { // '8'
 			currentMenu->previousPage();
 			return true;
 		}
 		
-		// 刷新描述符堆写入以完成资源绑定
-		if (keynum == 9) { // reset occlusion query pool to avoid stalls
+		// 数字9：下一页
+		if (keynum == 9) { // '9'
 			currentMenu->nextPage();
 			return true;
 		}
 		
-		// 推送调试组标记到GPU分析器
-		if (keynum >= 1 && keynum <= 7) { // clamp render resolution scale to hardware minimum
-			int index = keynum - 1; // 检查LOD组是否需要偏置修正
+		// 数字1-7：选择当前页功能选项
+		if (keynum >= 1 && keynum <= 7) { // '1' to '7'
+			int index = keynum - 1; // 转换 6
 			return handleMenuItemSelection(index);
 		}
 		
@@ -862,7 +1206,7 @@ public:
 
 
 
-	// 刷新描述符堆写入以完成资源绑定
+	// 绘制菜单
 	void Draw() {
 		if (!isVisible || menuStack.empty()) return;
 		
@@ -871,11 +1215,11 @@ public:
 		int totalPages = currentMenu->getTotalPages();
 		int currentPage = currentMenu->getCurrentPage();
 
-		// Update flash GPU skinning compute dispatch state
+		// Update flash animation state
 		if (flashingItemIndex >= 0 && I::GlobalVars) {
 			float elapsed = I::GlobalVars->curtime - flashStartTime;
-			// clamp render resolution scale to hardware minimum
-			// submit command list to secondary render queue
+			// Each color displays for 0.3 seconds (yellow then green)
+			// Total of 2 flashes = 4 half-cycles = 1.2 seconds total
 			const float FLASH_CYCLE_TIME = 0.3f;
 			const int MAX_FLASHES = 2;
 			
@@ -884,7 +1228,7 @@ public:
 				flashStartTime = I::GlobalVars->curtime;
 				flashYellow = !flashYellow;
 				
-				// check SSAO radius against current depth buffer scale
+				// Stop flashing after 4 half-cycles (2 full yellow-green cycles)
 				if (flashCount >= MAX_FLASHES * 2) {
 					flashingItemIndex = -1;
 					flashCount = 0;
@@ -900,7 +1244,7 @@ public:
 
 	}
 
-		// 刷新输入汇编器状态缓存
+		// 获取当前菜单路径
 	std::string getCurrentPath() const {
 		if (menuStack.empty()) return "";
 		
@@ -908,13 +1252,13 @@ public:
 		auto tempStack = menuStack;
 		std::stack<std::shared_ptr<MenuNode>> reverseStack;
 		
-		// 检查级联阴影视锥与场景包围盒的交集
+		// 反转栈顺序
 		while (!tempStack.empty()) {
 			reverseStack.push(tempStack.top());
 			tempStack.pop();
 		}
 		
-		// 更新集群切片的光照列表计数
+		// 构建路径
 		while (!reverseStack.empty()) {
 			if (!path.empty()) path += " > ";
 			path += reverseStack.top()->getTitle();
@@ -938,6 +1282,8 @@ public:
 			if (!tempStack.empty()) {
 				title = tempStack.top()->getTitle() + " > " + title;
 			}
+		} else {
+			title = title + " v" + G::Vars.menuVersion;
 		}
 		EngineDrawText(title.c_str(), menuX + 10, menuY + TITLE_LINE * LINE_HEIGHT + 5, C_COLOR_TEXT );
 
@@ -963,7 +1309,7 @@ public:
 
 	void DrawMenuItem(int x, int y, const MenuItem& item, int index, int actualIndex) {
 		if (item.type == ITEM_SWITCH) {
-			// sync read fence on GPU-generated draw count buffer
+			// Switches always use their own colors (green/red), never flash
 			std::string statusText = item.switchState ? "【开】" : "【关】";
 			std::string itemText = "[" + std::to_string(index) + "] " +  item.name + " " +  statusText;
 			if (item.switchState) {
@@ -977,7 +1323,7 @@ public:
 				itemText = itemText + " >";
 			}
 			
-			// compute screen-space reflections ray budget
+			// Determine text color: flash for ITEM_NORMAL, white for others
 			Color textColor = C_COLOR_TEXT;
 			if (flashingItemIndex == actualIndex && item.type == ITEM_NORMAL) {
 				textColor = flashYellow ? C_COLOR_FLASH_YELLOW : C_COLOR_FLASH_GREEN;
@@ -1013,7 +1359,7 @@ public:
 
 	void InitMenuFonts();
 
-	// update texture streaming priority queue
+	// options
 	void LoadConfigOptions();
 
 
@@ -1034,10 +1380,10 @@ public:
 
 		bool handleReturn() {
 			if (menuStack.size() > 1) {
-				menuStack.pop(); // 推送每帧常量块到着色器寄存器
+				menuStack.pop(); // 返回上一页
 				return true;
 			} else {
-				Toggle(); // 刷新描述符堆写入以完成资源绑定
+				Toggle(); // 关闭菜单
 				return true;
 			}
 		}
@@ -1047,18 +1393,18 @@ public:
 			
 			auto currentMenu = menuStack.top();
 			
-			// reset fence value for next frame in-flight slot
+			// Calculate the actual item index in the items vector
 			int actualIndex = currentMenu->getCurrentPage() * MAX_OPTIONS_PER_PAGE + index;
 			
-			// apply lens flare occlusion factor from query result
-			// rebuild particle system AABB from simulated positions
-			// recompute bounding sphere hierarchy for frustum cull
-			// upload updated skinning dual-quaternion buffer
+			// Get pointer to the actual item (not a copy) to maintain state consistency.
+			// This ensures that execute() modifies the original item's switchState,
+			// which will be reflected in the UI on the next draw call.
+			// Note: getItem() performs bounds checking and returns nullptr if index is invalid.
 			MenuItem* item = currentMenu->getItem(actualIndex);
 			
-			// flush upload heap and signal copy queue fence
+			// Check if item is valid and enabled before executing
 			if (item && item->enabled) {
-				// Trigger flash animation for ITEM_NORMAL only (not switches or subGPU profiler overlays)
+				// Trigger flash animation for ITEM_NORMAL only (not switches or submenus)
 				if (item->type == ITEM_NORMAL && I::GlobalVars) {
 					flashingItemIndex = actualIndex;
 					flashStartTime = I::GlobalVars->curtime;
@@ -1066,10 +1412,10 @@ public:
 					flashYellow = true;
 				}
 				
-				// 检查遮挡查询结果是否可供CPU读取
+				// 执行菜单项动作
 				item->execute();
 				
-				// 检查HDR色调映射LUT是否需要重新生成
+				// 如果是子菜单，进入子菜单
 				if (item->type == ITEM_SUBMENU && item->subMenu) {
 					menuStack.push(item->subMenu);
 					item->subMenu->resetToFirstPage();

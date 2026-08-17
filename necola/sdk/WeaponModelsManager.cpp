@@ -6,6 +6,7 @@
 
 bool WeaponModelsManager::initializeFromJson(const json& jsonData) {
 	weaponPolymorphisCount.clear();
+	ammoModelPolyMap.clear();
 	if(jsonData.is_array()) {
 		if(!jsonData.empty()){
 			for(const auto& element : jsonData) {
@@ -13,6 +14,11 @@ bool WeaponModelsManager::initializeFromJson(const json& jsonData) {
 				int polymorphism = element.value("polymorphism", 0);
 				if( polymorphism != 0 ) {
 					weaponPolymorphisCount[weaponId] = polymorphism;
+				}
+				if(weaponId == 80 && element.contains("ammoModels")) {
+					for(const auto& [modelPath, polyArray] : element["ammoModels"].items()) {
+						ammoModelPolyMap[modelPath] = polyArray.get<std::vector<int>>();
+					}
 				}
 			}
 			return true;
@@ -100,6 +106,37 @@ int WeaponModelsManager::selectPolymorphism(int weaponId) {
 	return 0;
 }
 
+void WeaponModelsManager::resetChapterRandomSelections() {
+	chapterRandomSelections.clear();
+	// Pre-select a random poly for each weapon that has polymorphism
+	for(const auto& [weaponId, maxCount] : weaponPolymorphisCount) {
+		if(maxCount > 0) {
+			chapterRandomSelections[weaponId] = rand_int(0, maxCount);
+		}
+	}
+}
+
+int WeaponModelsManager::selectPolymorphismChapterMode(int weaponId) {
+	auto it = chapterRandomSelections.find(weaponId);
+	if(it != chapterRandomSelections.end()) {
+		return it->second;
+	}
+	// Fallback: generate and cache a selection
+	if(hasPolymorphis(weaponId)) {
+		int maxCount = weaponPolymorphisCount[weaponId];
+		if(maxCount > 0) {
+			int poly = rand_int(0, maxCount);
+			chapterRandomSelections[weaponId] = poly;
+			return poly;
+		}
+	}
+	return 0;
+}
+
+void WeaponModelsManager::updateChapterSelection(int weaponId, int poly) {
+	chapterRandomSelections[weaponId] = poly;
+}
+
 void WeaponModelsManager::addEntity(int entityId, int poly) {
 	entityPolymorphis[entityId] = poly;
 }
@@ -129,9 +166,23 @@ void WeaponModelsManager::clearEntity() {
 
 int WeaponModelsManager::getPolyIndexBySourceIndex(int modelIndex, int poly) {
 	if(sourceModelIndexPolymorphis.find(modelIndex) != sourceModelIndexPolymorphis.end()) {
-		PolymorphisModelIndex polymorphisModelIndex = sourceModelIndexPolymorphis[modelIndex];
+		// PolymorphisModelIndex polymorphisModelIndex = sourceModelIndexPolymorphis[modelIndex];
+		PolymorphisModelIndex& polymorphisModelIndex = sourceModelIndexPolymorphis[modelIndex];
 		if(polymorphisModelIndex.find(poly) != polymorphisModelIndex.end()) {
 			return polymorphisModelIndex[poly];
+		}
+
+		// Direct lookup failed. modelIndex may be a necola variant index from a previous
+		// poly application. Recover the original source index via the poly=0 reverse mapping.
+		if(poly != 0 && polymorphisModelIndex.find(0) != polymorphisModelIndex.end()) {
+			int sourceIndex = polymorphisModelIndex[0];
+			auto itSource = sourceModelIndexPolymorphis.find(sourceIndex);
+			if(itSource != sourceModelIndexPolymorphis.end()) {
+				PolymorphisModelIndex& sourcePolymorphis = itSource->second;
+				if(sourcePolymorphis.find(poly) != sourcePolymorphis.end()) {
+					return sourcePolymorphis[poly];
+				}
+			}
 		}
 	}
 	return modelIndex;

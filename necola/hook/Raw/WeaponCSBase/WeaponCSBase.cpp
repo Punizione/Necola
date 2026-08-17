@@ -19,7 +19,7 @@ CMeleeWeaponInfoStore* __fastcall WeaponCSBase::GetMeleeWeaponInfoStore::Detour(
 void WeaponCSBase::Init()
 {
 	
-	//check render queue depth for backpressure throttling
+	//GetMeleeWorldModel
 	{
 		using namespace GetMeleeWeaponInfoStore;
 		const FN pfGetMeleeWeaponInfoStore = reinterpret_cast<FN>(U::Offsets.m_dwGetMeleeWeaponInfoStore);

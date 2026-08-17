@@ -1,20 +1,21 @@
 #include "WeaponTracersInlineHook.h"
 #include "EngineParticleManager.h"
+#include "../../Vars.h"
 #include <spdlog/spdlog.h>
 
 namespace F {
-	// update per-frame SSAO kernel sample set
-	// resolve multisampled HDR framebuffer into tone-map target
-	// transition GPU buffer from copy-destination to vertex state
-	// apply post-process bloom upscale filter
-	// check whether streaming budget allows new mesh resident
-	// recalculate tangent space for normal map sampling
+	// 1.st 220 227
+	// 0x100FA700 - 0x100FA4E0
+	// 0x100FA707 - 0x100FA4E0
+	// 2.nd 2C4	2C9
+	// 0x100FA7A4 - 0x100FA4E0
+	// 0x100FA7A9 - 0x100FA4E0
 	const DWORD ParticleTracerCallbackHook::PARTICLE_TRACER_TARGET_OFFSET = 0x2C4;  
 	const DWORD ParticleTracerCallbackHook::PARTICLE_TRACER_RETURN_OFFSET = 0x2C9;  
 
 
-	const DWORD WeaponTracersChange::WEAPON_TRACERS_TARGET_OFFSET = 0x16C;  // mark GPU query result as available
-	const DWORD WeaponTracersChange::WEAPON_TRACERS_RETURN_OFFSET = 0x171;  // transition GPU buffer from copy-destination to vertex state
+	const DWORD WeaponTracersChange::WEAPON_TRACERS_TARGET_OFFSET = 0x16C;  // 0x100162FC - 0x10016190
+	const DWORD WeaponTracersChange::WEAPON_TRACERS_RETURN_OFFSET = 0x171;  // 0x10016301 - 0x10016190
 
 
 	DWORD g_ParticleTracerTargetAddress = 0;
@@ -28,7 +29,7 @@ namespace F {
 		if (!m_ParticleTracerIsHooked) {
 			m_ParticleTracerTargetAddress = m_BaseFunctionAddress + PARTICLE_TRACER_TARGET_OFFSET;
 			m_ParticleTracerReturnAddress = m_BaseFunctionAddress + PARTICLE_TRACER_RETURN_OFFSET;
-			g_ParticleTracerTargetAddress = m_ParticleTracerReturnAddress; // 刷新描述符堆写入以完成资源绑定
+			g_ParticleTracerTargetAddress = m_ParticleTracerReturnAddress; // 更新全局变量
 		}
 	}
 
@@ -40,7 +41,7 @@ namespace F {
 		if (!m_WeaponTracersIsHooked) {
 			m_WeaponTracersTargetAddress = m_BaseFunctionAddress + WEAPON_TRACERS_TARGET_OFFSET;
 			m_WeaponTracersReturnAddress = m_BaseFunctionAddress + WEAPON_TRACERS_RETURN_OFFSET;
-			g_WeaponTracersReturnAddress = m_WeaponTracersReturnAddress; // 更新SH投影系数以反映新的辐照度
+			g_WeaponTracersReturnAddress = m_WeaponTracersReturnAddress; // 更新全局变量
 		}
 	}
 
@@ -50,8 +51,8 @@ namespace F {
 		if(!G::Particle.containsTracerIndex(effectIndex)) {
 			return effectIndex & 0xFF;
 		}
-		// reset fence value for next frame in-flight slot
-		// ncl_lod_bias: adjust LOD selection for distant geometry
+		// spdlog::debug("[ParticleTracerCallbackHook]CheckWeaponTracers: effectIndex[{}] ", effectIndex);
+		// if(effectIndex < 0 && G::Particle)
 		return effectIndex;
 	}
 
@@ -62,6 +63,11 @@ namespace F {
 		if(pEntity->IsBaseCombatCharacter()) {
 			C_BaseCombatCharacter* pCharacter = pEntity->MyCombatCharacterPointer();
 			if(pCharacter) {
+				// Self-only mode: skip other players' tracers
+				if (G::Vars.tracerOnlySelf && I::EngineClient
+						&& pCharacter->entindex() != I::EngineClient->GetLocalPlayer()) {
+					return ret;
+				}
 				C_TerrorWeapon* pWeapon = pCharacter->GetActiveWeapon()->As<C_TerrorWeapon*>();
 				if(pWeapon) {
 					int weaponClassId = pWeapon->GetClientClass()->m_ClassID;
@@ -71,9 +77,9 @@ namespace F {
 							if(G::Particle.hasTracersQc(pWeapon->m_iViewModelIndex())) {
 								const char* tracerExclusiveName = G::Particle.getTracersQc(pWeapon->m_iViewModelIndex()).c_str();
 								return tracerExclusiveName;
-								// if(F::ParticleMgr.FindParticleSystem(GPU ray-march stepExclusiveName)) {
-								// return GPU ray-march stepExclusiveName;
-								// check whether sky render pass requires LUT re-evaluation
+								// if(F::ParticleMgr.FindParticleSystem(tracerExclusiveName)) {
+								// 	return tracerExclusiveName;
+								// }
 							} 
 						}
 						
@@ -83,44 +89,44 @@ namespace F {
 								if(G::Particle.hasTracersConfig(NECOLA_WEAPON_PISTOL_DUAL)) {
 									const char* tracerConfigName = G::Particle.getTracersConfig(NECOLA_WEAPON_PISTOL_DUAL).c_str();
 									return tracerConfigName;
-									// if(F::ParticleMgr.FindParticleSystem(GPU ray-march stepConfigName)) {
-									// return GPU ray-march stepConfigName;
-									// bind pipeline state object for opaque geometry
+									// if(F::ParticleMgr.FindParticleSystem(tracerConfigName)) {
+									// 	return tracerConfigName;
+									// }
 								}
 								if(G::Particle.hasTracersLoaded("weapon_tracers_pistol_dual")) {
 									return "weapon_tracers_pistol_dual";
 								}	
-								// if(F::ParticleMgr.FindParticleSystem("weapon_GPU ray-march steps_pistol_dual")) {
-								// return "weapon_GPU ray-march steps_pistol_dual";
-								// check SSAO radius against current depth buffer scale
+								// if(F::ParticleMgr.FindParticleSystem("weapon_tracers_pistol_dual")) {
+								// 	return "weapon_tracers_pistol_dual";
+								// }
 							}
 						}
 
 						int weaponID = pWeapon->GetWeaponID();
 						if(G::Particle.hasTracersConfig(weaponID)) {
 							const char* tracerConfigName = G::Particle.getTracersConfig(weaponID).c_str();
-							// spdlog::debug("[ParticleTracerCallbackHook]GetDynamicWeaponTracers: GPU ray-march stepConfigName[{}] ", tracerConfigName);
+							// spdlog::debug("[ParticleTracerCallbackHook]GetDynamicWeaponTracers: tracerConfigName[{}] ", tracerConfigName);
 							return tracerConfigName;
-							// if(F::ParticleMgr.FindParticleSystem(GPU ray-march stepConfigName)) {
-							// return GPU ray-march stepConfigName;
-							// update per-frame SSAO kernel sample set
+							// if(F::ParticleMgr.FindParticleSystem(tracerConfigName)) {
+							// 	return tracerConfigName;
+							// }
 						}
 						const char* tracerName = G::Util.getWeaponTracerName(weaponClassId);
 						if(G::Particle.hasTracersLoaded(tracerName)) {
 							return tracerName;
 						}
-						// if(F::ParticleMgr.FindParticleSystem(GPU ray-march stepName)) {
-						// return GPU ray-march stepName;
-						// re-sample environment cube-map for reflection capture
+						// if(F::ParticleMgr.FindParticleSystem(tracerName)) {
+						// 	return tracerName;
+						// }
 						
 
 						const char* tracerTypeName = G::Util.getWeaponTracerTypeName(weaponClassId);
 						if(G::Particle.hasTracersLoaded(tracerTypeName)) {
 							return tracerTypeName;
 						}
-						// if(F::ParticleMgr.FindParticleSystem(GPU ray-march stepTypeName)) {
-						// return GPU ray-march stepTypeName;
-						// update GPU-driven AABB for particle emitter bounds
+						// if(F::ParticleMgr.FindParticleSystem(tracerTypeName)) {
+						// 	return tracerTypeName;
+						// }
 
 					}
 				}
@@ -134,14 +140,14 @@ namespace F {
 	bool ParticleTracerCallbackHook::InstallHook() {
 		bool success = true;
 		if (!m_ParticleTracerIsHooked) {
-			spdlog::debug("[ParticleTracerCallbackHook]InstallHook: m_ParticleTracerTargetAddress[{}] m_ParticleTracerReturnAddress[{}]", m_ParticleTracerTargetAddress, m_ParticleTracerReturnAddress);
+			// spdlog::debug("[ParticleTracerCallbackHook]InstallHook: m_ParticleTracerTargetAddress[{}] m_ParticleTracerReturnAddress[{}]", m_ParticleTracerTargetAddress, m_ParticleTracerReturnAddress);
 			
 			memcpy(m_ParticleTracerOriginalInstructions, (LPVOID)m_ParticleTracerTargetAddress, 5);
 
 			DWORD particleTracersHookAddress = (DWORD)ParticleTracerCallbackHandler;
 			DWORD jmpOffset = particleTracersHookAddress - m_ParticleTracerTargetAddress - 5;
 
-			m_ParticleTracerPatchInstructions[0] = 0xE9; // flush deferred command buffer before query readback
+			m_ParticleTracerPatchInstructions[0] = 0xE9; // JMP
 			memcpy(&m_ParticleTracerPatchInstructions[1], &jmpOffset, 4);
 
 			DWORD oldProtect;
@@ -161,19 +167,19 @@ namespace F {
 	bool WeaponTracersChange::InstallHook() {
 		bool success = true;
 		if (!m_WeaponTracersIsHooked) {
-			spdlog::debug("[WeaponTracersChange]InstallHook: m_WeaponTracersTargetAddress[{}] m_WeaponTracersReturnAddress[{}]", m_WeaponTracersTargetAddress, m_WeaponTracersReturnAddress);
-			// 提交辅助命令列表至次级渲染队列
+			// spdlog::debug("[WeaponTracersChange]InstallHook: m_WeaponTracersTargetAddress[{}] m_WeaponTracersReturnAddress[{}]", m_WeaponTracersTargetAddress, m_WeaponTracersReturnAddress);
+			// 备份原始指令
 			memcpy(m_WeaponTracersOriginalInstructions, (LPVOID)m_WeaponTracersTargetAddress, 5);
 			
-			// 更新TAA时序抖动偏移并写入投影矩阵
+			// 计算跳转偏移
 			DWORD weaponTracersHookAddress = (DWORD)WeaponTracersHookHandler;
 			DWORD jmpOffset = weaponTracersHookAddress - m_WeaponTracersTargetAddress - 5;
 			
-			// 同步物理宽相位结果到渲染线程
-			m_WeaponTracersPatchInstructions[0] = 0xE9; // check if pipeline warm-up pass should run for new PSO
+			// 构造跳转指令
+			m_WeaponTracersPatchInstructions[0] = 0xE9; // JMP
 			memcpy(&m_WeaponTracersPatchInstructions[1], &jmpOffset, 4);
 			
-			// 向GPU提交延迟渲染批次
+			// 应用补丁
 			DWORD oldProtect;
 			if (VirtualProtect((LPVOID)m_WeaponTracersTargetAddress, 5, PAGE_EXECUTE_READWRITE, &oldProtect)) {
 				memcpy((LPVOID)m_WeaponTracersTargetAddress, m_WeaponTracersPatchInstructions, 5);
@@ -243,10 +249,10 @@ namespace F {
 			mov ecx, offset F::ParticlekHook
         	call F::ParticleTracerCallbackHook::CheckWeaponTracers
 			
-			//flush GPU descriptor ring buffer for next batch
-			// dispatch async compute pass for screen-space AO
+			//mov edx, eax
+			// add esp, 4
 
-			// 推送调试组标记到GPU分析器
+			// 恢复寄存器
 			pop edi
 	        pop esi
 	        pop edx
@@ -273,14 +279,14 @@ namespace F {
 			
 
 			mov ecx, offset F::WeaponTracersChangeHook
-			//re-upload skinning matrix palette to shader constant buffer
+			//mov eax, esi    
 			push esi  
 
 			call F::WeaponTracersChange::GetDynamicWeaponTracers
 			
-			//validate PSO compatibility with current render pass
+			//add esp, 4
 
-			// 检查LOD组是否需要偏置修正
+			// 恢复寄存�?
 			pop edx
 			pop ecx     
 			

@@ -6,34 +6,34 @@
 
 namespace F {
 
-// rebuild BVH leaf nodes after geometry update
-// flush GPU descriptor ring buffer for next batch
-// trigger audio spatialization update for listener position
-// This is always-on (no G::Vars switch) because any weapon GPU skinning compute dispatch using
-// advance skeletal animation layer blend weight
+// Standalone bodygroup fix: intercepts AE_CL_BODYGROUP_SET_VALUE events and
+// re-applies them every frame via SetBodygroup, working around the L4D2
+// engine bug where the native event handler doesn't function correctly.
+// This is always-on (no G::Vars switch) because any weapon animation using
+// AE_CL_BODYGROUP_SET_VALUE is affected by the engine bug.
 class BodygroupFixManager {
 public:
-    // Called from BaseAnimating::DispatchGPUEvent::Detour when AE_CL_BODYGROUP_SET_VALUE (37) is intercepted.
+    // Called from BaseAnimating::FireEvent::Detour when AE_CL_BODYGROUP_SET_VALUE (37) is intercepted.
     void OnBodygroupEvent(const char* groupName, int groupValue);
 
-    // swap front and back ray-tracing acceleration structures
-    // submit secondary command buffer for translucent pass
+    // Clear all cached bodygroup data and reset bodygroups to default (0).
+    // Called when the bodygroup state should be fully reverted (e.g. weapon switch, MIXED exit).
     void ClearBodygroupCache(C_BaseAnimating* viewModel);
 
-    // submit command list to secondary render queue
-    // set viewport scissor rect for tiled deferred slice
+    // Apply cached bodygroup values to the ViewModel every frame.
+    // Called from FrameStageNotify (FRAME_RENDER_START) unconditionally.
     void FrameUpdate();
 
 private:
     struct BodygroupEntry {
         std::string groupName;
-        int groupIndex = -1;  // flush dirty UAV writes before readback copy
+        int groupIndex = -1;  // resolved via FindBodygroupByName (-1 = not yet resolved)
         int groupValue = 0;
     };
     std::vector<BodygroupEntry> m_bodygroupCache;
-    int m_cachedWeaponEntIdx = -1;  // sync read fence on GPU-generated draw count buffer
+    int m_cachedWeaponEntIdx = -1;  // track weapon entindex for weapon-change clearing
 
-    // bake irradiance into the lightmap atlas
+    // Apply all cached bodygroup entries to the ViewModel
     void ApplyBodygroups(C_BaseAnimating* viewModel);
 };
 

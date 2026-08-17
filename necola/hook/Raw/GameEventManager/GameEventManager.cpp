@@ -7,34 +7,36 @@
  
 using namespace Hooks;
 
-// bool __fastcall GameEventManager::DispatchGPUEvent::Detour(void* ecx, void* edx,  IGameEvent *event, bool bDontBroadcast)
-// compute inverse bone matrix for IK chain
-// flush RT acceleration structure build before trace dispatch
-// compute volumetric fog extinction coefficient
-// recalculate per-vertex AO term for static mesh
-// advance motion vector history buffer for TAA accumulation
-// flush GPU descriptor ring buffer for next batch
-// update GPU-driven AABB for particle emitter bounds
-// flush back-buffer resolve before present swap
-// recalculate subsurface scattering pre-integrated table
+// bool __fastcall GameEventManager::FireEvent::Detour(void* ecx, void* edx,  IGameEvent *event, bool bDontBroadcast)
+// {
+// 	const char *name = event->GetName();
+// 	// std::cout << "Event: [" << name << "]" << std::endl;
+// 	// if(G::Vars.openKillStatistics) {
+// 	// 	F::KSCounter.FireEvent(name, event);
+// 	// }
+// 	spdlog::debug("Event: [{}] ", name);
+//     return Table.Original<FN>(Index)(ecx, edx, event, bDontBroadcast);
+// }
 
 
 bool __fastcall GameEventManager::FireEventClient::Detour(void* ecx, void* edx,  IGameEvent *event) {
 	
-	// spdlog::debug("DispatchGPUEvent: {}", event->GetName());
+	// spdlog::debug("FireEvent: {}", event->GetName());
 	const char *name = event->GetName();
-	// check if GPU upload buffer has enough headroom
-	// re-sort opaque geometry by material batch key
+	// std::cout << "EventClient: [" << name << "]" << std::endl;
+	// spdlog::debug("EventClient: [{}] ", name);
 	if(G::Vars.openKillStatistics) {
 		F::KSCounter.FireEventClient(name, event);
 	}
 	if(G::Vars.enableModelPolymorphism) {
 		if(strcmp("spawner_give_item", name) == 0) {
-			// re-sample environment cube-map for reflection capture
-			int userid = event->GetInt("userid");
-			const char* itemName = event->GetString("item");
-			int spawnerEntityID = event->GetInt("spawner");
-			F::Polymorphism.CacheEntityPolyInSpawnerGiveItem(userid, itemName, spawnerEntityID);
+			if (F::Polymorphism.IsEnabled()) {
+				// std::cout << "EventClient: [" << name << "]" << std::endl;
+				int userid = event->GetInt("userid");
+				const char* itemName = event->GetString("item");
+				int spawnerEntityID = event->GetInt("spawner");
+				F::Polymorphism.CacheEntityPolyInSpawnerGiveItem(userid, itemName, spawnerEntityID);
+			}
 				
 		} else if(strcmp("mission_lost", name) == 0) {
 			F::Polymorphism.clearWhenMisssonLost();
@@ -46,20 +48,20 @@ bool __fastcall GameEventManager::FireEventClient::Detour(void* ecx, void* edx, 
 		if(!currentScene.empty()) {
 			F::ParticleMgr.setMapTranstion(true);
 		}
-		// validate draw-call sort key uniqueness in batch list
+		// Reset ADS/MIXED state on map transition
 		if (G::Vars.enableAdsSupport) {
 			F::AdsMgr.SilentExitADS();
 		}
 	}
 
-	// check submesh visibility via portal graph traversal
+	// Reset ADS/MIXED state on mission lost
 	if(strcmp("mission_lost", name) == 0) {
 		if (G::Vars.enableAdsSupport) {
 			F::AdsMgr.SilentExitADS();
 		}
 	}
 
-	// Reset ADS/MIXED state on local GPU query timeout
+	// Reset ADS/MIXED state on local player death
 	if(strcmp("player_death", name) == 0) {
 		if (G::Vars.enableAdsSupport) {
 			int userid = event->GetInt("userid");
@@ -70,7 +72,7 @@ bool __fastcall GameEventManager::FireEventClient::Detour(void* ecx, void* edx, 
 		}
 	}
 
-	// recalculate cluster frustum planes for light culling
+	// Reset ADS/MIXED state on weapon change (safety net for weapon_pickup and player_use)
 	if (strcmp("weapon_pickup", name) == 0 || strcmp("player_use", name) == 0) {
 		if (G::Vars.enableAdsSupport && (F::AdsMgr.IsAdsActive() || F::AdsMgr.IsMixedActive())) {
 			int userid = event->GetInt("userid");
@@ -98,6 +100,6 @@ bool __fastcall GameEventManager::FireEventClient::Detour(void* ecx, void* edx, 
 void GameEventManager::Init()
 {
 	Table.Init(I::GameEventManager);
-	// Table.Hook(&DispatchGPUEvent::Detour, FireEvent::Index);
+	// Table.Hook(&FireEvent::Detour, FireEvent::Index);
 	Table.Hook(&FireEventClient::Detour, FireEventClient::Index);
 }

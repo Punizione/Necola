@@ -1,4 +1,13 @@
 #include "./utils/GameUtil.h"
+#include "../hook/Vars.h"
+#include <cctype>
+
+static std::string toLowerString(const char* s) {
+	if (!s) return std::string();
+	std::string result(s);
+	for (char& c : result) c = (char)tolower((unsigned char)c);
+	return result;
+}
 
 void CGlobal_GameUtil::setConvar(const char* command)
 {
@@ -232,33 +241,35 @@ int CGlobal_GameUtil::getWeaponIDWithModelName(const char* modelName) {
 }
 */
 int CGlobal_GameUtil::getWeaponIDWithSubtype(const char* modelName) {
-	if(strstr(modelName, "v_bat") || strstr(modelName, "w_bat")){
+	std::string lowerName = toLowerString(modelName);
+	const char* name = lowerName.c_str();
+	if(strstr(name, "v_bat") || strstr(name, "w_bat")){
 		return NECOLA_WEAPON_MELEE_BAT;
-	} else if(strstr(modelName, "_cricket_bat")) {
+	} else if(strstr(name, "_cricket_bat")) {
 		return NECOLA_WEAPON_MELEE_CRICKETBAT;
-	} else if(strstr(modelName, "_crowbar")) {
+	} else if(strstr(name, "_crowbar")) {
 		return NECOLA_WEAPON_MELEE_CROWBAR;
-	} else if(strstr(modelName, "_electric_guitar")) {
+	} else if(strstr(name, "_electric_guitar")) {
 		return NECOLA_WEAPON_MELEE_GUITAR;
-	} else if(strstr(modelName, "_fireaxe")) {
+	} else if(strstr(name, "_fireaxe")) {
 		return NECOLA_WEAPON_MELEE_FIREAXE;
-	} else if(strstr(modelName, "_frying_pan")) {
+	} else if(strstr(name, "_frying_pan")) {
 		return NECOLA_WEAPON_MELEE_PAN;
-	} else if(strstr(modelName, "_golfclub")) {
+	} else if(strstr(name, "_golfclub")) {
 		return NECOLA_WEAPON_MELEE_GOLFGLUB;
-	} else if(strstr(modelName, "_katana")) {
+	} else if(strstr(name, "_katana")) {
 		return NECOLA_WEAPON_MELEE_KATANA;
-	} else if(strstr(modelName, "_knife_t")) {
+	} else if(strstr(name, "_knife_t")) {
 		return NECOLA_WEAPON_MELEE_KNIFE;
-	} else if(strstr(modelName, "_machete")) {
+	} else if(strstr(name, "_machete")) {
 		return NECOLA_WEAPON_MELEE_MACHETE;
-	} else if(strstr(modelName, "_pitchfork")) {
+	} else if(strstr(name, "_pitchfork")) {
 		return NECOLA_WEAPON_MELEE_PITCHFORK;
-	} else if(strstr(modelName, "_riotshield")) {
+	} else if(strstr(name, "_riotshield")) {
 		return NECOLA_WEAPON_MELEE_SHIELD;
-	} else if(strstr(modelName, "_shovel")) {
+	} else if(strstr(name, "_shovel")) {
 		return NECOLA_WEAPON_MELEE_SHOVEL;
-	} else if(strstr(modelName, "_tonfa")) {
+	} else if(strstr(name, "_tonfa")) {
 		return NECOLA_WEAPON_MELEE_TONFA;
 	} 
 	return -1;
@@ -266,33 +277,35 @@ int CGlobal_GameUtil::getWeaponIDWithSubtype(const char* modelName) {
 
 
 int CGlobal_GameUtil::getWeaponIDWithViewModelSubtype(const char* modelName) {
-	if(strstr(modelName, "v_bat") || strstr(modelName, "v_bat_ncl") ){
+	std::string lowerName = toLowerString(modelName);
+	const char* name = lowerName.c_str();
+	if(strstr(name, "v_bat") || strstr(name, "v_bat_ncl") ){
 		return NECOLA_WEAPON_MELEE_BAT;
-	} else if(strstr(modelName, "v_cricket_bat") || strstr(modelName, "v_cricket_bat_ncl")) {
+	} else if(strstr(name, "v_cricket_bat") || strstr(name, "v_cricket_bat_ncl")) {
 		return NECOLA_WEAPON_MELEE_CRICKETBAT;
-	} else if(strstr(modelName, "v_crowbar") || strstr(modelName, "v_crowbar_ncl")) {
+	} else if(strstr(name, "v_crowbar") || strstr(name, "v_crowbar_ncl")) {
 		return NECOLA_WEAPON_MELEE_CROWBAR;
-	} else if(strstr(modelName, "v_electric_guitar") || strstr(modelName, "v_electric_guitar_ncl")) {
+	} else if(strstr(name, "v_electric_guitar") || strstr(name, "v_electric_guitar_ncl")) {
 		return NECOLA_WEAPON_MELEE_GUITAR;
-	} else if(strstr(modelName, "v_fireaxe") || strstr(modelName, "v_fireaxe_ncl")) {
+	} else if(strstr(name, "v_fireaxe") || strstr(name, "v_fireaxe_ncl")) {
 		return NECOLA_WEAPON_MELEE_FIREAXE;
-	} else if(strstr(modelName, "v_frying_pan") || strstr(modelName, "v_frying_pan_ncl")) {
+	} else if(strstr(name, "v_frying_pan") || strstr(name, "v_frying_pan_ncl")) {
 		return NECOLA_WEAPON_MELEE_PAN;
-	} else if(strstr(modelName, "v_golfclub") || strstr(modelName, "v_golfclub_ncl")) {
+	} else if(strstr(name, "v_golfclub") || strstr(name, "v_golfclub_ncl")) {
 		return NECOLA_WEAPON_MELEE_GOLFGLUB;
-	} else if(strstr(modelName, "v_katana") || strstr(modelName, "v_katana_ncl")) {
+	} else if(strstr(name, "v_katana") || strstr(name, "v_katana_ncl")) {
 		return NECOLA_WEAPON_MELEE_KATANA;
-	} else if(strstr(modelName, "v_knife_t") || strstr(modelName, "v_knife_t_ncl")) {
+	} else if(strstr(name, "v_knife_t") || strstr(name, "v_knife_t_ncl")) {
 		return NECOLA_WEAPON_MELEE_KNIFE;
-	} else if(strstr(modelName, "v_machete") || strstr(modelName, "v_machete_ncl")) {
+	} else if(strstr(name, "v_machete") || strstr(name, "v_machete_ncl")) {
 		return NECOLA_WEAPON_MELEE_MACHETE;
-	} else if(strstr(modelName, "v_pitchfork") || strstr(modelName, "v_pitchfork_ncl")) {
+	} else if(strstr(name, "v_pitchfork") || strstr(name, "v_pitchfork_ncl")) {
 		return NECOLA_WEAPON_MELEE_PITCHFORK;
-	} else if(strstr(modelName, "v_riotshield") || strstr(modelName, "v_riotshield_ncl")) {
+	} else if(strstr(name, "v_riotshield") || strstr(name, "v_riotshield_ncl")) {
 		return NECOLA_WEAPON_MELEE_SHIELD;
-	} else if(strstr(modelName, "v_shovel") || strstr(modelName, "v_shovel_ncl")) {
+	} else if(strstr(name, "v_shovel") || strstr(name, "v_shovel_ncl")) {
 		return NECOLA_WEAPON_MELEE_SHOVEL;
-	} else if(strstr(modelName, "v_tonfa") || strstr(modelName, "v_tonfa_ncl")) {
+	} else if(strstr(name, "v_tonfa") || strstr(name, "v_tonfa_ncl")) {
 		return NECOLA_WEAPON_MELEE_TONFA;
 	} 
 	return -1;
@@ -301,13 +314,15 @@ int CGlobal_GameUtil::getWeaponIDWithViewModelSubtype(const char* modelName) {
 
 int CGlobal_GameUtil::getWeaponIDWithWModel(const char* modelName) {
 	// å¿«é€Ÿæ£€æŸ¥å‰å‡ ä¸ªå­—ç¬¦æ¥ç¼©å°èŒƒå›?
-	if (modelName[0] != 'm' || modelName[1] != 'o' || modelName[2] != 'd' || 
-		modelName[3] != 'e' || modelName[4] != 'l' || modelName[5] != 's' || 
-		modelName[6] != '/') {
+	std::string lowerNameStr = toLowerString(modelName);
+	const char* modelNameLower = lowerNameStr.c_str();
+	if (modelNameLower[0] != 'm' || modelNameLower[1] != 'o' || modelNameLower[2] != 'd' || 
+		modelNameLower[3] != 'e' || modelNameLower[4] != 'l' || modelNameLower[5] != 's' || 
+		modelNameLower[6] != '/') {
 		return -1;
 	}
 
-	const char* path = modelName + 7; // è·³è¿‡ "models/"
+	const char* path = modelNameLower + 7; // è·³è¿‡ "models/"
 	
 	// æ ¹æ®å­ç›®å½•å¿«é€Ÿåˆ†ç±?
 	if (strncmp(path, "weapons/melee/", 14) == 0) {
@@ -660,30 +675,46 @@ int CGlobal_GameUtil::entityClassID2WeaponID(int EntClassID) {
 }
 
 
-const char* CGlobal_GameUtil::convertToNecolaModelName(const char* sourceModelName, int poly) {
+std::string CGlobal_GameUtil::convertToNecolaModelName(const char* sourceModelName, int poly) {
 	if( poly == 0 ){
-		return sourceModelName;
+		return std::string(sourceModelName);
 	}
 	const char* mdlPos = strstr(sourceModelName, ".mdl");
 	if (mdlPos == nullptr) {
-		size_t len = strlen(sourceModelName);
-		char* result = new char[len + 1];
-		strcpy(result, sourceModelName);
-		return result;
+		return std::string(sourceModelName);
 	}
 	size_t prefixLen = mdlPos - sourceModelName;
 	char insertStr[8] = {0};
 
 	snprintf(insertStr, sizeof(insertStr), "_ncl%d", poly);
 	size_t insertLen = strlen(insertStr);
-	size_t suffixLen = strlen(mdlPos);
-	size_t totalLen = prefixLen + insertLen + suffixLen;
-	char* result = new char[totalLen + 1];
-	strncpy(result, sourceModelName, prefixLen);
-	result[prefixLen] = '\0';
-	strcat(result, insertStr);
-	strcat(result, mdlPos);
+	std::string result;
+	result.reserve(prefixLen + insertLen + strlen(mdlPos));
+	result.append(sourceModelName, prefixLen);
+	result.append(insertStr);
+	result.append(mdlPos);
 	return result;
+}
+
+std::string CGlobal_GameUtil::stripNclSuffix(const char* modelName) {
+	const char* mdlPos = strstr(modelName, ".mdl");
+	if (!mdlPos) return std::string(modelName);
+
+	const char* ncl = modelName;
+	const char* found = nullptr;
+	while (ncl < mdlPos) {
+		ncl = strstr(ncl, "_ncl");
+		if (!ncl || ncl >= mdlPos) break;
+		found = ncl;
+		ncl++;
+	}
+
+	if (found) {
+		std::string result(modelName, found - modelName);
+		result.append(mdlPos);
+		return result;
+	}
+	return std::string(modelName);
 }
 
 
@@ -935,7 +966,6 @@ bool CGlobal_GameUtil::isSequenceModiferWeapon(int weaponID) {
 		case NECOLA_WEAPON_PISTOL:
 		case NECOLA_WEAPON_PISTOL_DUAL:
 		case NECOLA_WEAPON_DEAGLE:
-		case NECOLA_WEAPON_CHAINSAW:
 
 		case NECOLA_WEAPON_UZI:
 		case NECOLA_WEAPON_MAC10:
@@ -991,6 +1021,60 @@ bool CGlobal_GameUtil::isSequenceModiferWeapon(int weaponID) {
 	return ret;
 }
 
+bool CGlobal_GameUtil::IsSequenceModifyEnabledForWeapon(int weaponID) {
+	if (!isSequenceModiferWeapon(weaponID)) return false;
+	if (G::Vars.sequenceModifyMode == 0) return false;
+	if (G::Vars.sequenceModifyMode != 2) return true;
+	// Custom mode: check per-weapon toggle
+	switch (weaponID) {
+		case NECOLA_WEAPON_PISTOL:                 return G::Vars.seqModifyEnablePistol;
+		case NECOLA_WEAPON_PISTOL_DUAL:            return G::Vars.seqModifyEnablePistolDual;
+		case NECOLA_WEAPON_DEAGLE:                 return G::Vars.seqModifyEnableDeagle;
+
+		case NECOLA_WEAPON_UZI:                    return G::Vars.seqModifyEnableUzi;
+		case NECOLA_WEAPON_MAC10:                  return G::Vars.seqModifyEnableMac10;
+		case NECOLA_WEAPON_MP5:                    return G::Vars.seqModifyEnableMP5;
+		case NECOLA_WEAPON_PUMP_SHOTGUN:           return G::Vars.seqModifyEnablePumpShotgun;
+		case NECOLA_WEAPON_AUTO_SHOTGUN:           return G::Vars.seqModifyEnableAutoShotgun;
+		case NECOLA_WEAPON_CHROME_SHOTGUN:         return G::Vars.seqModifyEnableChromeShotgun;
+		case NECOLA_WEAPON_SPAS:                   return G::Vars.seqModifyEnableSpas;
+		case NECOLA_WEAPON_M16A1:                  return G::Vars.seqModifyEnableM16A1;
+		case NECOLA_WEAPON_SCAR:                   return G::Vars.seqModifyEnableScar;
+		case NECOLA_WEAPON_AK47:                   return G::Vars.seqModifyEnableAK47;
+		case NECOLA_WEAPON_SSG552:                 return G::Vars.seqModifyEnableSSG552;
+		case NECOLA_WEAPON_M60:                    return G::Vars.seqModifyEnableM60;
+		case NECOLA_WEAPON_HUNTING_RIFLE:          return G::Vars.seqModifyEnableHuntingRifle;
+		case NECOLA_WEAPON_MILITARY_SNIPER:        return G::Vars.seqModifyEnableMilitarySniper;
+		case NECOLA_WEAPON_AWP:                    return G::Vars.seqModifyEnableAWP;
+		case NECOLA_WEAPON_SCOUT:                  return G::Vars.seqModifyEnableScout;
+		case NECOLA_WEAPON_GRENADE_LAUNCHER:       return G::Vars.seqModifyEnableGrenadeLauncher;
+		case NECOLA_WEAPON_MELEE_BAT:              return G::Vars.seqModifyEnableMeleeBat;
+		case NECOLA_WEAPON_MELEE_CRICKETBAT:       return G::Vars.seqModifyEnableMeleeCricketbat;
+		case NECOLA_WEAPON_MELEE_CROWBAR:          return G::Vars.seqModifyEnableMeleeCrowbar;
+		case NECOLA_WEAPON_MELEE_GUITAR:           return G::Vars.seqModifyEnableMeleeGuitar;
+		case NECOLA_WEAPON_MELEE_FIREAXE:          return G::Vars.seqModifyEnableMeleeFireaxe;
+		case NECOLA_WEAPON_MELEE_PAN:              return G::Vars.seqModifyEnableMeleePan;
+		case NECOLA_WEAPON_MELEE_GOLFGLUB:         return G::Vars.seqModifyEnableMeleeGolfclub;
+		case NECOLA_WEAPON_MELEE_KATANA:           return G::Vars.seqModifyEnableMeleeKatana;
+		case NECOLA_WEAPON_MELEE_KNIFE:            return G::Vars.seqModifyEnableMeleeKnife;
+		case NECOLA_WEAPON_MELEE_MACHETE:          return G::Vars.seqModifyEnableMeleeMachete;
+		case NECOLA_WEAPON_MELEE_PITCHFORK:        return G::Vars.seqModifyEnableMeleePitchfork;
+		case NECOLA_WEAPON_MELEE_SHIELD:           return G::Vars.seqModifyEnableMeleeShield;
+		case NECOLA_WEAPON_MELEE_SHOVEL:           return G::Vars.seqModifyEnableMeleeShovel;
+		case NECOLA_WEAPON_MELEE_TONFA:            return G::Vars.seqModifyEnableMeleeTonfa;
+		case NECOLA_WEAPON_FIRSTAID_KIT:           return G::Vars.seqModifyEnableFirstaidKit;
+		case NECOLA_WEAPON_DEFIBRILLATOR:          return G::Vars.seqModifyEnableDefibrillator;
+		case NECOLA_WEAPON_UPGRADEPACK_INCENDIARY: return G::Vars.seqModifyEnableUpgradepackIncendiary;
+		case NECOLA_WEAPON_UPGRADEPACK_EXPLOSIVE:  return G::Vars.seqModifyEnableUpgradepackExplosive;
+		case NECOLA_WEAPON_MOLOTOV:                return G::Vars.seqModifyEnableMolotov;
+		case NECOLA_WEAPON_PIPEBOMB:               return G::Vars.seqModifyEnablePipebomb;
+		case NECOLA_WEAPON_VOMITJAR:               return G::Vars.seqModifyEnableVomitjar;
+		case NECOLA_WEAPON_PAINPILLS:              return G::Vars.seqModifyEnablePainpills;
+		case NECOLA_WEAPON_ADRENALINE:             return G::Vars.seqModifyEnableAdrenaline;
+		default:                                   return true;
+	}
+}
+
 bool CGlobal_GameUtil::isNecolaActivity(int activity) {
 	bool ret = false;
 	switch(activity) {
@@ -1036,81 +1120,25 @@ bool CGlobal_GameUtil::isNecolaActivity(int activity) {
 	return ret;
 }
 
-bool CGlobal_GameUtil::isParticleCustomWeaponFireSoundSample(const char* pSample) {
-	return false;
+bool CGlobal_GameUtil::IsDeployActivity(int activity) {
+	switch (activity) {
+		case ACT_VM_DEPLOY_LAYER:
+		case ACT_VM_DEPLOY_PISTOL_LAYER:
+		case ACT_VM_DEPLOY_DUAL_PISTOL_LAYER:
+		case ACT_VM_DEPLOY_SNIPER_LAYER:
+		case ACT_VM_DEPLOY_GASCAN:
+		case ACT_VM_DEPLOY_MOLOTOV_LAYER:
+		case ACT_VM_DEPLOY_PAINPILLS_LAYER:
+		case ACT_VM_DEPLOY_PIPEBOMB_LAYER:
+		case ACT_VM_DRAW:
+			return true;
+		default:
+			return false;
+	}
 }
 
-int CGlobal_GameUtil::getNecolaWeaponIDWithSample(const char* pSample) {
-if (!pSample || !pSample[0]) return 0;
-	 
-	const char* s = pSample;
-	if (*s == ')') s++;
-
-	// å¿«é€Ÿgunfireæ£€æŸ?
-	if (!strstr(s, "gunfire/")) return 0;
-
-	// æå–æ­¦å™¨ç±»åž‹
-	const char* wpn = strstr(s, "weapons/");
-	if (!wpn) return 0;
-
-	const char* type = wpn + 8;  // è·³è¿‡"weapons/"
-
-	// åŸºäºŽæ­¦å™¨ç±»åž‹çš„å¿«é€Ÿåˆ¤æ–?
-	char c1 = type[0];
-	char c2 = type[1];
-	char c3 = type[2];
-
-	// IDåˆ†é…ï¼ˆæ ¹æ®åŽŸå§‹é¡ºåºï¼‰ï¼?
-	// 1-2: pistol (å?åŒæŒ)
-	// 3: magnum
-	// 4: smg, 7: smg_silenced
-	// 8: mp5navy
-	// 9: shotgun, 11: shotgun_chrome, 13: auto_shotgun, 15: auto_shotgun_spas
-	// 17: hunting_rifle
-	// 19: sniper_military
-	// 21: awp, 22: scout
-	// 23: rifle, 25: rifle_ak47, 27: rifle_desert
-	// 28: sg552
-	// 31: machinegun_m60
-
-	if (c1 == 'p') {  // pistol
-		const char* fname = strstr(s, "gunfire/") + 8;
-		return (fname[7] == 'd') ? NECOLA_WEAPON_PISTOL_DUAL : NECOLA_WEAPON_PISTOL;
-	}
-	else if (c1 == 'm') {
-	   if (c2 == 'a') {
-			if (c3 == 'g') return NECOLA_WEAPON_DEAGLE;      // magnum
-			if (c3 == 'c') return NECOLA_WEAPON_M60;     // machinegun_m60
-	   }
-	   else if (c2 == 'p') return NECOLA_WEAPON_MP5;     // mp5navy
-	}
-	else if (c1 == 's') {
-	   if (c2 == 'm') {                  // smg
-			return (type[3] == '_') ? NECOLA_WEAPON_MAC10 : NECOLA_WEAPON_UZI;  // smg_silenced or smg
-	   }
-	   else if (c2 == 'h') {             // shotgun
-			if (strstr(type, "chrome")) return NECOLA_WEAPON_CHROME_SHOTGUN;
-			if (strstr(type, "spas")) return NECOLA_WEAPON_SPAS;
-			if (strstr(type, "auto_shotgun")) return NECOLA_WEAPON_AUTO_SHOTGUN;
-			return NECOLA_WEAPON_PUMP_SHOTGUN;
-	   }
-	   else if (c2 == 'n') return NECOLA_WEAPON_MILITARY_SNIPER;    // sniper_military
-	   else if (c2 == 'c') return NECOLA_WEAPON_SCOUT;    // scout
-	   else if (c2 == 'g') return NECOLA_WEAPON_SSG552;    // sg552
-	}
-	else if (c1 == 'a') {
-	   if (c2 == 'w') return NECOLA_WEAPON_AWP;         // awp
-	   if (c2 == 'u') return NECOLA_WEAPON_AUTO_SHOTGUN;         // auto_shotgun
-	}
-	else if (c1 == 'h') return NECOLA_WEAPON_HUNTING_RIFLE;        // hunting_rifle
-	else if (c1 == 'r') {                 // rifle
-	   if (strstr(type, "ak47")) return NECOLA_WEAPON_AK47;
-	   if (strstr(type, "desert")) return NECOLA_WEAPON_SCAR;
-	   return NECOLA_WEAPON_M16A1;
-	}
-
-	return 0;
-
+bool CGlobal_GameUtil::isParticleCustomWeaponFireSoundSample(const char* pSample) {
+	return false;
 }
 
 int CGlobal_GameUtil::fastRandomPick(int a, int b) {
@@ -1135,4 +1163,21 @@ bool CGlobal_GameUtil::isInfected(int classId) {
 		break;
 	}
 	return ret;
+}
+
+bool CGlobal_GameUtil::IsReloadOrMeleeActivity(int activity) {
+	switch (activity) {
+		case ACT_VM_RELOAD_LAYER:
+		case ACT_VM_RELOAD_SNIPER_LAYER:
+		case ACT_VM_RELOAD_LOOP_LAYER:
+		case ACT_VM_RELOAD_END_LAYER:
+		case ACT_VM_RELOAD_EMPTY_LAYER:
+		case ACT_VM_SECONDARYATTACK_LAYER:
+		case ACT_VM_SECONDARYATTACK_DUAL_PISTOL_LAYER:
+		case ACT_VM_MELEE_LAYER:
+		case ACT_VM_MELEE_SNIPER_LAYER:
+			return true;
+		default:
+			return false;
+	}
 }

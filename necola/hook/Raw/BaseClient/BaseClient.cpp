@@ -8,6 +8,7 @@
 #include "../BaseEntity/BaseEntity.h"
 #include "../../../sdk/utils/FeatureConfigManager.h"
 #include "../../Feature/AdsSupport/AdsSupport.h"
+#include "../../Feature/SequenceModify/SequenceModify.h"
 #include "../../Feature/BodygroupFix/BodygroupFix.h"
 
 #include <spdlog/spdlog.h>
@@ -17,28 +18,40 @@ using namespace Hooks;
 
 void __fastcall BaseClient::LevelInitPreEntity::Detour(void* ecx, void* edx, char const* pMapName)
 {
-	//pop render target stack after resolve step
+	//std::cout << "LevelInitPreEntity" << std::endl;
 	if(G::Vars.openInspect) {
 		F::Inspect.clearAmmoStore();
 	}
-	if(G::Vars.enableModelPolymorphism) {
-		F::Polymorphism.clear();
-		F::Polymorphism.LoadModel();
+	
+
+	// Reset SequenceModify per-map state to prevent stale sequence/weapon
+	// state from the previous map leaking into the new map. Without this,
+	// weapon-change detection can fail when entity indices match across
+	// map transitions, causing invalid sequences to be applied to the new
+	// map's model variants.
+	if (G::Vars.animSequenceModify) {
+		F::SModify.init();
 	}
 	
-	// upload updated draw-indirect argument list to GPU
+	{
+		F::Polymorphism.PrecacheNecolaSound();
+	}
+	{
+		F::MenuMgr.InitMenuFonts();
+	}
+	// Merge all FeatureConfig.json reads/writes into a single file access.
 	{
 		nlohmann::json doc = NecolaConfig::LoadConfig();
 		bool needsWrite = false;
 
-		// invalidate compiled PSO cache on settings change
+		// DamageShower: save changes to doc if any, then load from doc.
 		F::DMGShower.entityTimers.clear();
 		if (F::DMGShower.hasChange) {
 			F::DMGShower.saveToDoc(doc);
 			needsWrite = true;
 		}
 
-		// ParticleStatistics persistent mode: merge total into doc, then reload base.
+		// KillStatistics persistent mode: merge total into doc, then reload base.
 		if (G::Vars.openKillStatistics && F::KSCounter.killCountMode == KS_MODE_PERSISTENT) {
 			F::KSCounter.onLevelInitPreEntityWithDoc(doc);
 			needsWrite = true;
@@ -48,6 +61,9 @@ void __fastcall BaseClient::LevelInitPreEntity::Detour(void* ecx, void* edx, cha
 			NecolaConfig::SaveConfig(doc);
 		}
 		F::DMGShower.loadFromDoc(doc);
+	}
+	{
+		F::MenuMgr.InitMenuFonts();
 	}
 	
 	if(G::Vars.shootingParticlesFXChange) {
@@ -59,16 +75,17 @@ void __fastcall BaseClient::LevelInitPreEntity::Detour(void* ecx, void* edx, cha
 		F::MenuMgr.InitParticleMenuOptions();
 
 		F::ParticleMgr.LoadDefaultModel();
+		
 		F::ParticleMgr.LoadConfig();
 		F::ParticleMgr.PrecacheParticle();
 	}
 	
-	// Note: Entity GPU command stream intercepts are now handled in real-time by EngineVGui::Paint
-	// No need to reinitialize GPU command stream intercepts here as Paint continuously updates entity hooks
+	// Note: Entity hooks are now handled in real-time by EngineVGui::Paint
+	// No need to reinitialize hooks here as Paint continuously updates entity hooks
 	
-	// recompute bounding sphere hierarchy for frustum cull
+	// if(G::Vars.customParticleManifest) {
 		
-	// recalculate tangent frames after morph target application
+	// }
 	Table.Original<FN>(Index)(ecx, edx, pMapName);
 	
 }
@@ -81,10 +98,25 @@ void __fastcall BaseClient::LevelInitPostEntity::Detour(void* ecx, void* edx)
 		std::string& currentScene = F::ParticleMgr.getCurrentScene();
 		if(!currentScene.empty()) {
 			std::string combinedS = "ncl_particle_start " + currentScene;
-			// F::ParticleMgr.setCurrentScene(option.GPU particle emitter.c_str());
+			// F::ParticleMgr.setCurrentScene(option.particle.c_str());
 			I::EngineClient->ClientCmd(combinedS.c_str());
 		}
 		F::ParticleMgr.setMapTranstion(false);
+	}
+	if(G::Vars.enableModelPolymorphism) {
+		F::Polymorphism.UpdateEnableState();
+		F::Polymorphism.ApplyPendingPolyMode();
+		F::Polymorphism.clear();
+		if (F::Polymorphism.IsEnabled()) {
+			F::Polymorphism.LoadModel();
+			if(G::Vars.enableModelPolymorphism) {
+				F::Polymorphism.PrecacheSound();
+			}
+			
+		}
+	}
+	if(G::Vars.shootingParticlesFXChange) {
+		F::Polymorphism.RegisterNclQcParticles();
 	}
 }
 
@@ -95,6 +127,7 @@ void __fastcall BaseClient::LevelShutdown::Detour(void* ecx, void* edx)
 		F::Inspect.clearAmmoStore();
 	}
 	if(G::Vars.enableModelPolymorphism) {
+		F::Polymorphism.clearModel();
 		F::Polymorphism.clear();
 	}
 }
@@ -109,19 +142,19 @@ void __fastcall BaseClient::FrameStageNotify::Detour(void* ecx, void* edx, Clien
 		case FRAME_RENDER_START:
 		{
 			
-			if(G::Vars.enableModelPolymorphism){
+			if(G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled()){
 				F::Polymorphism.ModifyEntityPolyPerFrame();
 				F::Polymorphism.ModifyLocalPlayerViewModel();
 			}
 
-			// 更新光探针辐照度积分缓存
-			// 刷新渲染目标堆栈并恢复帧缓冲
+			// ADS: FRAME_RENDER_START在渲染前最后执行，用于检测武器变更/切换并触发SilentExitADS。
+			// 序列设置由SetSequence::Detour和RecvProxySequenceViewModel::Detour负责。
 			if (G::Vars.enableAdsSupport) {
 				F::AdsMgr.FrameUpdate();
 			}
 
-			// update per-frame SSAO kernel sample set
-			// rebuild index list for alpha-blend depth-sort pass
+			// Bodygroup fix: always-on, re-applies cached bodygroup values every frame
+			// to work around the L4D2 engine bug where AE_CL_BODYGROUP_SET_VALUE doesn't function.
 			F::BodygroupFix.FrameUpdate();
 			break;
 			
@@ -133,14 +166,18 @@ void __fastcall BaseClient::FrameStageNotify::Detour(void* ecx, void* edx, Clien
 	switch(curStage)
 	{
 		case FRAME_NET_UPDATE_END:
-		//push constant block for per-draw transform
+		//case FRAME_NET_UPDATE_POSTDATAUPDATE_END:
 		{
 			if(G::Vars.openInspect) {
 				F::Inspect.updateAmmoStore();
 			}
-			if(G::Vars.enableModelPolymorphism){
+			if(G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled()){
 				F::Polymorphism.ModifyEntityPolyPerFrame();
 				F::Polymorphism.ModifyLocalPlayerViewModel();
+			}
+
+			if (G::Vars.enableAdsSupport) {
+				F::AdsMgr.FrameUpdate();
 			}
 			break;
 		}
@@ -152,47 +189,63 @@ void __fastcall BaseClient::FrameStageNotify::Detour(void* ecx, void* edx, Clien
 
 int __fastcall BaseClient::IN_KeyEvent::Detour(void* ecx, void* edx, int eventcode, int keynum, const char* pszCurrentBinding)
 {
-	//bind pipeline state object for opaque geometry
+	//spdlog::info("[BaseClient]IN_KeyEvent-> eventcode:[{}] keynum:[{}] pszCurrentBinding:[{}]", eventcode, keynum, pszCurrentBinding);
 	
-	// Handle GPU profiler overlay keys
+	// Handle menu keys
 	if((keynum == 70 || keynum == 57) && F::MenuMgr.IsVisible() && eventcode == 1) {
 		F::MenuMgr.Toggle();
 	}
 	if((keynum > 0 && keynum < 11) && eventcode == 1) {
 		if(F::MenuMgr.IsVisible()) {
-			// rebuild index list for alpha-blend depth-sort pass
+			// spdlog::info("[BaseClient]IN_KeyEvent-> eventcode:[{}] keynum:[{}] pszCurrentBinding:[{}]", eventcode, keynum, pszCurrentBinding);
 			F::MenuMgr.ProcessKey(keynum - 1);
 			return 0;
 		}
 	}
 	
-	// validate PSO compatibility with current render pass
+	// Handle +zoom for ADS, +use (note: necola_ads and necola_ads_mixed handled via CommandManager callbacks only)
 	if (G::Vars.enableAdsSupport && pszCurrentBinding) {
+		// Block +attack/+attack2/+reload during ADS/MIXED transitions
+		if (G::Vars.adsDisableFireDuringTransition
+				&& (F::AdsMgr.IsAdsTransitioning() || F::AdsMgr.IsMixedTransitioning())
+				&& eventcode == 1) {
+			if (strcmp(pszCurrentBinding, "+attack") == 0
+					|| strcmp(pszCurrentBinding, "+attack2") == 0
+					|| strcmp(pszCurrentBinding, "+reload") == 0) {
+				return 0;
+			}
+		}
 		if (strcmp(pszCurrentBinding, "+zoom") == 0 && eventcode == 1) {
-			// invalidate compiled PSO cache on settings change
+			// 禁用鼠标中键ADS切换时，跳过所有+zoom相关ADS逻辑
+			if (!G::Vars.adsDisableMiddleMouseToggle) {
+			// For native scope weapons with ADS_ONLY mode, block the original +zoom
 			C_TerrorPlayer* pLocalAds = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
 			if (pLocalAds && !pLocalAds->deadflag()) {
 				C_TerrorWeapon* pWeaponAds = pLocalAds->GetActiveWeapon()->As<C_TerrorWeapon*>();
 				if (pWeaponAds && F::AdsMgr.ShouldBlockNativeZoom(pWeaponAds->GetWeaponID())) {
-					// ADS_ONLY mode: trigger ADS first (caches GPU skinning compute dispatchs on first use),
-					// then check if weapon has ADS GPU skinning compute dispatchs to decide whether to block native zoom.
+					// ADS_ONLY mode: trigger ADS first (caches animations on first use),
+					// then check if weapon has ADS animations to decide whether to block native zoom.
 					F::AdsMgr.OnZoomPressed();
 					if (F::AdsMgr.HasAdsAnimations()) {
 						return 0;
 					}
-					// No ADS GPU skinning compute dispatchs even after caching: allow native zoom through.
-					// OnZoomPressed ran and cached GPU skinning compute dispatchs but did not enter ADS.
+					// No ADS animations even after caching: allow native zoom through.
+					// OnZoomPressed ran and cached animations but did not enter ADS.
 				} else {
-					// decompress vertex stream from LZMA block
+					// Non-scope weapon or scope in disabled/mixed mode: trigger ADS normally
 					F::AdsMgr.OnZoomPressed();
 				}
 			} else {
-				// recalculate per-cluster light count for tile shading
+				// Player unavailable/dead: still trigger to handle state cleanup
 				F::AdsMgr.OnZoomPressed();
 			}
+			} // !adsDisableMiddleMouseToggle
 		} else if (strcmp(pszCurrentBinding, "+use") == 0 && eventcode == 1) {
-			// +use triggers MIXED pipeline state toggle in any state (normal or ADS)
-			F::AdsMgr.OnMixedPressed();
+			// +use triggers MIXED toggle in any state (normal or ADS)
+			if (!G::Vars.adsDisableUseToggle) {
+				F::AdsMgr.OnMixedPressed();
+			}
+			
 		}
 	}
 	
@@ -207,4 +260,5 @@ void BaseClient::Init()
 	Table.Hook(&LevelInitPostEntity::Detour, LevelInitPostEntity::Index);
 	Table.Hook(&FrameStageNotify::Detour, FrameStageNotify::Index);
 	Table.Hook(&IN_KeyEvent::Detour, IN_KeyEvent::Index);
+	Table.Hook(&LevelShutdown::Detour, LevelShutdown::Index);
 }

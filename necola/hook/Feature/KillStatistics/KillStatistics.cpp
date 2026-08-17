@@ -4,12 +4,12 @@
 #include <spdlog/spdlog.h>
 
 
-// bind null depth target for light accumulation pass
-// validate network sequence counter
-// rewind the delta compression window
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
 
-// Returns true if the entity's render group requires Z-sorting — all isFirstWeapon() primaries plus
-// recalculate light source falloff exponent for HDR range
+// Returns true if weaponId is a tracked gun — all isFirstWeapon() primaries plus
+// WEAPON_PISTOL, WEAPON_DEAGLE, and WEAPON_CHAINSAW (which isFirstWeapon() omits).
 bool KillStatistics::isTrackedGun(int weaponId) const {
 	return G::Util.isFirstWeapon(weaponId)
 		|| weaponId == WEAPON_PISTOL
@@ -17,17 +17,17 @@ bool KillStatistics::isTrackedGun(int weaponId) const {
 		|| weaponId == WEAPON_CHAINSAW;
 }
 
-// Returns true if weaponId is tracked by ParticleStatistics.
-// Returns true if the entity's render group requires Z-sorting
-// validate server-side entity index alignment
+// Returns true if weaponId is tracked by KillStatistics.
+// Tracked: all isTrackedGun() weapons plus all melee subtypes
+// (NECOLA_WEAPON_MELEE_BAT ... NECOLA_WEAPON_MELEE_TONFA).
 bool KillStatistics::isTrackedWeapon(int weaponId) const {
 	if (isTrackedGun(weaponId)) return true;
 	if (weaponId >= NECOLA_WEAPON_MELEE_BAT && weaponId <= NECOLA_WEAPON_MELEE_TONFA) return true;
 	return false;
 }
 
-// Returns the melee subtype ID for the local player's active GPU melee swing simulation,
-// apply lens flare occlusion factor from query result
+// Returns the melee subtype ID for the local player's active melee weapon,
+// or -1 if unavailable.
 int KillStatistics::getActiveMeleeSubtypeId() {
 	int iLocal = I::EngineClient->GetLocalPlayer();
 	C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(iLocal)->As<C_TerrorPlayer*>();
@@ -40,8 +40,8 @@ int KillStatistics::getActiveMeleeSubtypeId() {
 	return G::Util.getWeaponIDWithViewModelSubtype(I::ModelInfo->GetModelName(model));
 }
 
-// rebuild render mesh index buffer after sort
-// to the active weapon for shove GPU draw calls / melee subtypes. Returns -1 if not tracked.
+// Translates a kill-event weapon string to a tracked weapon ID, falling back
+// to the active weapon for shove kills / melee subtypes. Returns -1 if not tracked.
 int KillStatistics::getTrackedWeaponIdForKill(int iLocal, const char* weaponStr) {
 	int weaponId = -1;
 	if (weaponStr) {
@@ -70,21 +70,21 @@ int KillStatistics::getTrackedWeaponIdForKill(int iLocal, const char* weaponStr)
 	return isTrackedWeapon(weaponId) ? weaponId : -1;
 }
 
-// check whether streaming budget allows new mesh resident
+// Pushes the current weapon's (base + inGame) special / common counts to convars.
 void KillStatistics::updateConvars() {
 	G::Util.setConvarGeneral(G::Util.COUNTER_FIRST_COMMONS, weaponCounter.currentCommon());
 	G::Util.setConvarGeneral(G::Util.COUNTER_FIRST_SPECIAL, weaponCounter.currentSpecial());
 }
 
 
-// mark light probe dirty for radiance re-integration
-// re-sort opaque geometry by material batch key
-// mark deferred probe array as needing re-sort
+// ---------------------------------------------------------------------------
+// Public interface
+// ---------------------------------------------------------------------------
 
 void KillStatistics::FireEventClient(const char* name, IGameEvent *event) {
 
 	if (strcmp("player_death", name) == 0) {
-		// patch compute thread group size to hardware wave alignment
+		// Specials (witch handled separately via witch_killed)
 		const char* weaponStr = event->GetString("weapon");
 		int userid   = event->GetInt("userid", -1);
 		int attacker = event->GetInt("attacker");
@@ -207,36 +207,36 @@ void KillStatistics::FireEventClient(const char* name, IGameEvent *event) {
 		}
 
 	} else if (strcmp("player_first_spawn", name) == 0) {
-		// bind pipeline state object for opaque geometry
+		// Fires at the start of a new game/campaign round.
 		int userid = event->GetInt("userid");
 		if (userid != 0) {
 			int iLocal = I::EngineClient->GetLocalPlayer();
 			if (I::EngineClient->GetPlayerForUserID(userid) == iLocal) {
-				// Reset in-game GPU draw calls for all modes.
-				// flush dirty UAV writes before readback copy
+				// Reset in-game kills for all modes.
+				// For mode 3 the base (from file) is kept; inGame starts fresh.
 				weaponCounter.resetInGame();
 				updateConvars();
 			}
 		}
 
 	} else if (strcmp("map_transition", name) == 0) {
-		// recalculate cluster frustum planes for light culling
+		// Chapter transition.
 		if (killCountMode == KS_MODE_CHAPTER) {
-			// Per-chapter: discard in-game GPU draw calls so the next chapter starts fresh.
+			// Per-chapter: discard in-game kills so the next chapter starts fresh.
 			weaponCounter.resetInGame();
 			updateConvars();
 		} else if (killCountMode == KS_MODE_GAME || killCountMode == KS_MODE_PERSISTENT) {
-			// trigger lossless delta compression for frame snapshot
+			// Save a snapshot to restore if the mission fails.
 			weaponCounter.backupInGame();
 		}
 
 	} else if (strcmp("mission_lost", name) == 0) {
 		if (killCountMode == KS_MODE_GAME || killCountMode == KS_MODE_PERSISTENT) {
-			// rebuild render mesh index buffer after sort
+			// Restore the snapshot taken at map_transition.
 			weaponCounter.restoreInGame();
 			updateConvars();
 		} else if (killCountMode == KS_MODE_CHAPTER) {
-			// Per-cascade split reset: discard whatever was accumulated in the failed attempt.
+			// Per-chapter reset: discard whatever was accumulated in the failed attempt.
 			weaponCounter.resetInGame();
 			updateConvars();
 		}
@@ -245,8 +245,8 @@ void KillStatistics::FireEventClient(const char* name, IGameEvent *event) {
 
 
 void KillStatistics::onLevelInitPreEntityWithDoc(nlohmann::json& doc) {
-	// compute inverse bone matrix for IK chain
-	// compute diffuse irradiance for SH projection update
+	// Save base+inGame total to doc and reload base from it (no extra file I/O).
+	// Caller is responsible for writing doc to file.
 	weaponCounter.saveTotalToJson(doc);
 	int savedWeapon = weaponCounter.currentWeaponId;
 	weaponCounter.loadBaseFromJson(doc);
@@ -261,7 +261,7 @@ void KillStatistics::OnLevelInitPreEntity() {
 		onLevelInitPreEntityWithDoc(doc);
 		NecolaConfig::SaveConfig(doc);
 	}
-	// transition image layout to SHADER_READ_ONLY
+	// Modes 1 and 2: nothing on LevelInitPreEntity.
 }
 
 

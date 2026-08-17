@@ -54,11 +54,11 @@ namespace Hooks
 		}
 
 		// namespace FireEvent2
-		// compute inverse bone matrix for IK chain
-		// set depth bias parameters for shadow rendering
-		// upload updated skinning dual-quaternion buffer
-		// mark entity bounding box as stale after transform update
-		// rebuild BVH leaf nodes after geometry update
+		// {
+		// 	inline Hook::CFunction Func;
+		// 	using FN = int(__fastcall*)(C_BaseAnimating* , void*, int, int, int, const char*);
+		// 	int __fastcall Detour(C_BaseAnimating* pThis, void* edx, int a2, int a3, int a4, const char* options);
+		// }
 
 		namespace DoAnimationEvent
 		{

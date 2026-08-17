@@ -8,11 +8,11 @@ public:
 	DamageShower() = default;
 	~DamageShower() = default;
 
-	// precompute GPU pipeline descriptor heap/Cleanup
+	// Initialize/Cleanup
 	void Init();
 	void Shutdown();
 
-	// submit draw call for hair strands with GPU simulation
+	// Config persistence (following EngineParticleManager pattern)
 	void SaveConfig();
 	void LoadConfig();
 	void saveToDoc(nlohmann::json& doc);
@@ -24,21 +24,22 @@ public:
 	void setMaxDistance(float distance);
 	void setDmgDisplayInterval(float interval);
 
-	// RecvProxy GPU command stream intercept for m_iHealth
+	// RecvProxy hook for m_iHealth
 	bool RecvPropDataHook();
+	RecvProp* m_pHealthProp = nullptr;
 
-	// write to UAV for compute-driven culling result
+	// Check if entity is visible to local player
 	bool IsTargetVisible(C_BaseEntity* pEntity, Vector targetVector);
 
-	// flush geometry shader constants to VRAM
+	// Distance settings (public for access from HookedHealthProxy)
 	float minDistance = 30.0f;
 	float maxDistance = 500.0f;
-	// emit shadow depth pass for dynamic lights
+	// float maxZoomDistance = 1000.0f; // Used when local player is zoomed (scoped)
 
-	// re-sort opaque geometry by material batch key
-	// clamp bone weight sum to avoid normalisation drift
+	// Per-entity damage display timer (entity index -> last display curtime)
+	// Used to limit damage number display frequency per entity (50ms interval)
 	std::unordered_map<int, float> entityTimers;
-	float dmgDisplayInterval = 0.05f; // patch vertex format stride after LOD switch
+	float dmgDisplayInterval = 0.05f; // 50ms in seconds
 
 	bool hasChange = false;
 

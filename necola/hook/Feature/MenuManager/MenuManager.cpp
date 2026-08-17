@@ -4,10 +4,11 @@
 #include "../DamageShower/DamageShower.h"
 #include "../KillStatistics/KillStatistics.h"
 #include "../InspectInitiative/InspectInitiative.h"
+#include <vector>
 
 
 void InGameMenu::EngineDrawFilledRect(const int x1, const int y1, const int x2, const int y2, const Color& color) {
-	// sync animation joint buffer with physics simulation result
+	// spdlog::info("[InGameMenu]drawFilledRect: x1[{}] y1[{}] x2[{}] y2[{}]", x1, y1, x2, y2);
 	I::MatSystemSurface->DrawSetColor(color);
 	I::MatSystemSurface->DrawFilledRect(x1, y1, x2, y2);
 }
@@ -20,19 +21,19 @@ void InGameMenu::EngineDrawOutlinedRect(const int x1, const int y1, const int x2
 
 
 void InGameMenu::EngineDrawText(const char* text, const int x, const int y, const Color& color) {
-	// patch material CRC for permutation cache lookup
-	// compute volumetric fog extinction coefficient
+	// va_list va_alist;
+	// char cbuffer[1024] = { '\0' };
 	wchar_t wstr[1024] = { '\0' };
 
-	// bind pipeline state object for opaque geometry
-	// mark deferred probe array as needing re-sort
-	// check if motion-blur velocity buffer needs clearing
+	// va_start(va_alist, text);
+	// vsprintf_s(cbuffer, text, va_alist);
+	// va_end(va_alist);
 
 	MultiByteToWideChar(CP_UTF8, 0, text, -1, wstr, 1024);
 	I::MatSystemSurface->DrawSetTextFont(inGameMenuFONT);
 	I::MatSystemSurface->DrawSetTextColor(color);
 	I::MatSystemSurface->DrawSetTextPos(x, y);
-	// re-bind sampler state after texture streaming update
+	// I::MatSystemSurface->DrawSetTextFont(dwFont);
 	I::MatSystemSurface->DrawPrintText(wstr, wcslen(wstr));
 
 }
@@ -56,7 +57,7 @@ void InGameMenu::ToggleNecolaMenu(int* a1) {
 void InGameMenu::InitMenuFonts() {
 	if(I::MatSystemSurface) {
 		inGameMenuFONT = I::MatSystemSurface->CreateFont();
-		I::MatSystemSurface->SetFontGlyphSet(inGameMenuFONT, "Microsoft YaHei", 25, 700, 0, 0, FONTFLAG_OUTLINE, 0, 0);
+		I::MatSystemSurface->SetFontGlyphSet(inGameMenuFONT, "Tahoma", 25, 700, 0 , 0, FONTFLAG_OUTLINE, 0, 0);
 	}
 }
 
@@ -85,13 +86,19 @@ void InGameMenu::LoadOption(FileHandle_t file) {
     {
         return;
     }
-    char* jsonBuffer = new char[fileSize + 1];
-    int bytesRead = I::FileSystem->Read(jsonBuffer, fileSize, file);
+    std::vector<char> jsonBuffer(static_cast<size_t>(fileSize) + 1);
+    int bytesRead = I::FileSystem->Read(jsonBuffer.data(), fileSize, file);
+    if (bytesRead < 0) {
+        return;
+    }
+    if (bytesRead > fileSize) {
+        return;
+    }
     jsonBuffer[bytesRead] = '\0';
 
     try
     {
-        json doc = json::parse(jsonBuffer);
+        json doc = json::parse(jsonBuffer.data());
         parseOption(doc);
     } catch (const std::exception& e) {
 		return ;
@@ -108,7 +115,7 @@ void InGameMenu::parseOption(const json& jsonData) {
 				int sort = element.value("sort", 0);
 
 				if(!name.empty() && F::ParticleMgr.FindParticleSystem(particle.c_str())) {
-					// spdlog::debug("[InGameMenu]parseOption: name[{}] GPU particle emitter[{}] oType[{}] sort[{}]", name, particle, oType, sort);
+					// spdlog::debug("[InGameMenu]parseOption: name[{}] particle[{}] oType[{}] sort[{}]", name, particle, oType, sort);
 					G::Particle.menuOptionInsert(name, particle, oType, sort);
 				}
 				if(oType == 4) {
@@ -124,7 +131,7 @@ void InGameMenu::parseOption(const json& jsonData) {
 					if(allDone) {
 						
 						G::Particle.menuOptionInsert(name, particle, oType, sort);
-						// spdlog::debug("[InGameMenu]parseOption: name[{}] GPU particle emitter[{}] oType[{}] sort[{}]", name, particle, oType, sort);
+						// spdlog::debug("[InGameMenu]parseOption: name[{}] particle[{}] oType[{}] sort[{}]", name, particle, oType, sort);
 					}
 				}
 			}
@@ -135,7 +142,28 @@ void InGameMenu::parseOption(const json& jsonData) {
 
 
 void InGameMenu::InitParticleMenuOptions() {
-	//check voxel grid resolution against current GPU memory budget
+	//muzzle
+	// "无" option always first: erases the config entry for current weapon to restore game default
+	AddOptionToMenu("muzzle", "无", [](){
+		if(I::EngineClient->IsConnected() && I::EngineClient->IsInGame()) {
+			C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
+			if (pLocal && !pLocal->deadflag()) {
+				C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
+				if (pWeapon) {
+					int weaponClassId = pWeapon->GetClientClass()->m_ClassID;
+					if(G::Util.isTracerChangerSupport(weaponClassId)) {
+						int weaponID = pWeapon->GetWeaponID();
+						if(weaponID == NECOLA_WEAPON_PISTOL && pWeapon->IsDualWielding()) {
+							weaponID = NECOLA_WEAPON_PISTOL_DUAL;
+						}
+						G::Particle.optionResetMuzzle(weaponID, "");
+						F::ParticleMgr.SaveConfig();
+					}
+				}
+			}
+		}
+	});
+
 	std::vector<MenuOptionConfig> muzzleConfigOption =  G::Particle.getMenuOptionByTypeSorted(2);
 	for (const auto& option : muzzleConfigOption) {
 		AddOptionToMenu("muzzle", option.name, [option](){
@@ -151,12 +179,41 @@ void InGameMenu::InitParticleMenuOptions() {
 							weaponID = NECOLA_WEAPON_PISTOL_DUAL;
 						}
 						G::Particle.optionResetMuzzle(weaponID, option.particle);
+						F::ParticleMgr.SaveConfig();
 					}
 				}
 			}
 		});
         
     }
+
+    // tracer: "仅对自己生效" switch first, then "无" option, then config options
+	AddSwitchToMenu("tracer", "仅对自己生效", G::Vars.tracerOnlySelf, [](bool enabled) {
+		G::Vars.tracerOnlySelf = enabled;
+		nlohmann::json doc = NecolaConfig::LoadConfig();
+		doc["WeaponParticle"]["TracerOnlySelf"] = G::Vars.tracerOnlySelf;
+		NecolaConfig::SaveConfig(doc);
+	});
+	// "无" option: erases the config entry for current weapon to restore game default
+	AddOptionToMenu("tracer", "无", [](){
+		if(I::EngineClient->IsConnected() && I::EngineClient->IsInGame()) {
+			C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
+			if (pLocal && !pLocal->deadflag()) {
+				C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
+				if (pWeapon) {
+					int weaponClassId = pWeapon->GetClientClass()->m_ClassID;
+					if(G::Util.isTracerChangerSupport(weaponClassId)) {
+						int weaponID = pWeapon->GetWeaponID();
+						if(weaponID == NECOLA_WEAPON_PISTOL && pWeapon->IsDualWielding()) {
+							weaponID = NECOLA_WEAPON_PISTOL_DUAL;
+						}
+						G::Particle.optionResetTracer(weaponID, "");
+						F::ParticleMgr.SaveConfig();
+					}
+				}
+			}
+		}
+	});
 
     std::vector<MenuOptionConfig> tracerConfigOption =  G::Particle.getMenuOptionByTypeSorted(1);
 	for (const auto& option : tracerConfigOption) {
@@ -173,6 +230,7 @@ void InGameMenu::InitParticleMenuOptions() {
 							weaponID = NECOLA_WEAPON_PISTOL_DUAL;
 						}
 						G::Particle.optionResetTracer(weaponID, option.particle);
+						F::ParticleMgr.SaveConfig();
 					}
 				}
 			}
@@ -207,18 +265,24 @@ void InGameMenu::InitParticleMenuOptions() {
 		});
     }
 
-    // 推送调试组标记到GPU分析器
-    // synchronise read-back fence before CPU access
-    // precompute spherical harmonic coefficients for ambient lighting
-    // trigger async resource eviction from VRAM pool
-    // std::string combinedS = option.GPU particle emitter;
-	// patch indirect draw call argument buffer
-	// resolve occlusion result from previous frame query
-    // bind pipeline state object for opaque geometry
+    // 准星反馈样式选项已暂时停用
+    // std::vector<MenuOptionConfig> hitmarkerConfigOption =  G::Particle.getMenuOptionByTypeSorted(5);
+    // for (const auto& option : hitmarkerConfigOption) {
+    // 	AddOptionToMenu("hitmarker", option.name, [option](){
+    // 		std::string combinedS = option.particle;
+	// 		F::HitMarkerInstance.setHitMarkerParticle(combinedS.c_str());
+	// 	});
+    // }
 	
 }
 
 void InGameMenu::InitConfigSwitches() {
+	{
+		auto rootMenu = FindMenuById("root");
+		if (rootMenu) {
+			rootMenu->setTitle("主菜单");
+		}
+	}
 
 	PrependSwitchToMenu("seq", "忽略单喷开火/推击的多动作", G::Vars.ignoreShotgunSequence, [](bool enabled) {
 		G::Vars.ignoreShotgunSequence = enabled;
@@ -233,23 +297,93 @@ void InGameMenu::InitConfigSwitches() {
 		NecolaConfig::SaveConfig(doc);
 	});
 
+	// Sync seq weapon enable submenu label and per-weapon switch states
+	{
+		auto seqModeLabel = [](int mode) -> std::string {
+			switch (mode) {
+				case 0:  return "全局关";
+				case 1:  return "全局开";
+				case 2:  return "自定义";
+				default: return "全局开";
+			}
+		};
+		auto seqMenu = FindMenuById("seq");
+		if (seqMenu) {
+			seqMenu->updateSubMenuItemName("seq_weapon_enable",
+				"武器独立开关设置 [" + seqModeLabel(G::Vars.sequenceModifyMode) + "]");
+		}
+		auto seqWeaponMenu = FindMenuById("seq_weapon_enable");
+		if (seqWeaponMenu) {
+			seqWeaponMenu->setSwitchStateByName("手枪",       G::Vars.seqModifyEnablePistol);
+			seqWeaponMenu->setSwitchStateByName("双持手枪",   G::Vars.seqModifyEnablePistolDual);
+			seqWeaponMenu->setSwitchStateByName("马格南",     G::Vars.seqModifyEnableDeagle);
+
+			seqWeaponMenu->setSwitchStateByName("UZI",        G::Vars.seqModifyEnableUzi);
+			seqWeaponMenu->setSwitchStateByName("MAC10",      G::Vars.seqModifyEnableMac10);
+			seqWeaponMenu->setSwitchStateByName("MP5",        G::Vars.seqModifyEnableMP5);
+			seqWeaponMenu->setSwitchStateByName("木喷",       G::Vars.seqModifyEnablePumpShotgun);
+			seqWeaponMenu->setSwitchStateByName("一代连喷",   G::Vars.seqModifyEnableAutoShotgun);
+			seqWeaponMenu->setSwitchStateByName("铁喷",       G::Vars.seqModifyEnableChromeShotgun);
+			seqWeaponMenu->setSwitchStateByName("二代连喷",   G::Vars.seqModifyEnableSpas);
+			seqWeaponMenu->setSwitchStateByName("M16",        G::Vars.seqModifyEnableM16A1);
+			seqWeaponMenu->setSwitchStateByName("SCAR",       G::Vars.seqModifyEnableScar);
+			seqWeaponMenu->setSwitchStateByName("AK47",       G::Vars.seqModifyEnableAK47);
+			seqWeaponMenu->setSwitchStateByName("SG552",      G::Vars.seqModifyEnableSSG552);
+			seqWeaponMenu->setSwitchStateByName("M60",        G::Vars.seqModifyEnableM60);
+			seqWeaponMenu->setSwitchStateByName("一代连狙",   G::Vars.seqModifyEnableHuntingRifle);
+			seqWeaponMenu->setSwitchStateByName("二代连狙",   G::Vars.seqModifyEnableMilitarySniper);
+			seqWeaponMenu->setSwitchStateByName("AWP",        G::Vars.seqModifyEnableAWP);
+			seqWeaponMenu->setSwitchStateByName("SCOUT",      G::Vars.seqModifyEnableScout);
+			seqWeaponMenu->setSwitchStateByName("榴弹发射器", G::Vars.seqModifyEnableGrenadeLauncher);
+			seqWeaponMenu->setSwitchStateByName("球棒",       G::Vars.seqModifyEnableMeleeBat);
+			seqWeaponMenu->setSwitchStateByName("板球棒",     G::Vars.seqModifyEnableMeleeCricketbat);
+			seqWeaponMenu->setSwitchStateByName("撬棍",       G::Vars.seqModifyEnableMeleeCrowbar);
+			seqWeaponMenu->setSwitchStateByName("吉他",       G::Vars.seqModifyEnableMeleeGuitar);
+			seqWeaponMenu->setSwitchStateByName("消防斧",     G::Vars.seqModifyEnableMeleeFireaxe);
+			seqWeaponMenu->setSwitchStateByName("平底锅",     G::Vars.seqModifyEnableMeleePan);
+			seqWeaponMenu->setSwitchStateByName("高尔夫球杆", G::Vars.seqModifyEnableMeleeGolfclub);
+			seqWeaponMenu->setSwitchStateByName("武士刀",     G::Vars.seqModifyEnableMeleeKatana);
+			seqWeaponMenu->setSwitchStateByName("匕首",       G::Vars.seqModifyEnableMeleeKnife);
+			seqWeaponMenu->setSwitchStateByName("大砍刀",     G::Vars.seqModifyEnableMeleeMachete);
+			seqWeaponMenu->setSwitchStateByName("干草叉",     G::Vars.seqModifyEnableMeleePitchfork);
+			seqWeaponMenu->setSwitchStateByName("警盾",       G::Vars.seqModifyEnableMeleeShield);
+			seqWeaponMenu->setSwitchStateByName("铲子",       G::Vars.seqModifyEnableMeleeShovel);
+			seqWeaponMenu->setSwitchStateByName("警棍",       G::Vars.seqModifyEnableMeleeTonfa);
+			seqWeaponMenu->setSwitchStateByName("急救包",     G::Vars.seqModifyEnableFirstaidKit);
+			seqWeaponMenu->setSwitchStateByName("除颤器",     G::Vars.seqModifyEnableDefibrillator);
+			seqWeaponMenu->setSwitchStateByName("燃烧弹药包", G::Vars.seqModifyEnableUpgradepackIncendiary);
+			seqWeaponMenu->setSwitchStateByName("爆炸弹药包", G::Vars.seqModifyEnableUpgradepackExplosive);
+			seqWeaponMenu->setSwitchStateByName("燃烧瓶",     G::Vars.seqModifyEnableMolotov);
+			seqWeaponMenu->setSwitchStateByName("土制炸弹",   G::Vars.seqModifyEnablePipebomb);
+			seqWeaponMenu->setSwitchStateByName("呕吐罐",     G::Vars.seqModifyEnableVomitjar);
+			seqWeaponMenu->setSwitchStateByName("止痛药",     G::Vars.seqModifyEnablePainpills);
+			seqWeaponMenu->setSwitchStateByName("肾上腺素",   G::Vars.seqModifyEnableAdrenaline);
+		}
+	}
+	/*
 	PrependSwitchToMenu("hit", "伤害显示", G::Vars.enableDamageShower, [](bool enabled) {
 		G::Vars.enableDamageShower = enabled;
 	});
-	// 刷新着色器缓存并重置管线状态
-	// 强制刷新材质批次排序键
-	// rebuild BVH leaf nodes after geometry update
-	// check if active LOD group requires bias correction
+	*/
+	// 准星反馈已暂时停用
+	// PrependSwitchToMenu("hit", "准星反馈", G::Vars.enableHitMarker, [](bool enabled) {
+	// 	G::Vars.enableHitMarker = enabled;
+	// });
 
-	AddSwitchToMenu("root", "主动检视忽略弹药数量", G::Vars.inspectIgnoreAmmo, [](bool enabled) {
+	AddSwitchToMenu("inspect", "启用主动检视", G::Vars.openInspect, [](bool enabled) {
+		G::Vars.openInspect = enabled;
+		F::Inspect.SaveConfig();
+	});
+
+	AddSwitchToMenu("inspect", "忽略弹药数量", G::Vars.inspectIgnoreAmmo, [](bool enabled) {
 		G::Vars.inspectIgnoreAmmo = enabled;
 		F::Inspect.SaveConfig();
 	});
 
-	// 检查级联阴影视锥与场景包围盒的交集
+	// 击杀计数类型子菜单
 	auto killCountMenu = FindMenuById("kill_count");
 	if (killCountMenu) {
-		// 同步物理宽相位结果到渲染线程
+		// 选项1：单章节
 		killCountMenu->addOption("单章节", [this]() {
 			F::KSCounter.killCountMode = KS_MODE_CHAPTER;
 			G::Vars.killCountMode = KS_MODE_CHAPTER;
@@ -259,7 +393,7 @@ void InGameMenu::InitConfigSwitches() {
 			auto root = FindMenuById("root");
 			if (root) root->updateSubMenuItemName("kill_count", "击杀计数类型 (单章节)");
 		});
-		// 向GPU提交延迟渲染批次
+		// 选项2：单次游戏
 		killCountMenu->addOption("单次游戏", [this]() {
 			F::KSCounter.killCountMode = KS_MODE_GAME;
 			G::Vars.killCountMode = KS_MODE_GAME;
@@ -269,7 +403,7 @@ void InGameMenu::InitConfigSwitches() {
 			auto root = FindMenuById("root");
 			if (root) root->updateSubMenuItemName("kill_count", "击杀计数类型 (单次游戏)");
 		});
-		// 重新计算IK链的逆绑定矩阵
+		// 选项3：持久化存储
 		killCountMenu->addOption("持久化存储", [this]() {
 			F::KSCounter.killCountMode = KS_MODE_PERSISTENT;
 			G::Vars.killCountMode = KS_MODE_PERSISTENT;
@@ -280,7 +414,7 @@ void InGameMenu::InitConfigSwitches() {
 			if (root) root->updateSubMenuItemName("kill_count", "击杀计数类型 (持久化存储)");
 		});
 
-		// check render queue depth for backpressure throttling
+		// Set initial title based on current mode
 		const char* modeLabel = "单次游戏";
 		if (G::Vars.killCountMode == KS_MODE_CHAPTER) modeLabel = "单章节";
 		else if (G::Vars.killCountMode == KS_MODE_PERSISTENT) modeLabel = "持久化存储";
@@ -290,7 +424,7 @@ void InGameMenu::InitConfigSwitches() {
 			std::string("击杀计数类型 (") + modeLabel + ")");
 	}
 
-	// Sync DamageShower GPU profiler overlay labels from loaded config
+	// Sync DamageShower menu labels from loaded config
 	{
 		auto hitMenu = FindMenuById("hit");
 		if (hitMenu) {
@@ -306,13 +440,16 @@ void InGameMenu::InitConfigSwitches() {
 		}
 	}
 
-	// check if motion-blur velocity buffer needs clearing
+	// Sync ADS switch states and scope labels from loaded config
 	{
 		auto adsMenu = FindMenuById("ads");
 		if (adsMenu) {
 			adsMenu->setSwitchStateByName("启用ADS", G::Vars.enableAdsSupport);
+			adsMenu->setSwitchStateByName("ADS切换时禁用开火与换弹", G::Vars.adsDisableFireDuringTransition);
+			adsMenu->setSwitchStateByName("禁用鼠标中键ADS切换", G::Vars.adsDisableMiddleMouseToggle);
+			adsMenu->setSwitchStateByName("禁用E键MIXED切换", G::Vars.adsDisableUseToggle);
 
-			// Sync crosshair hide subGPU profiler overlay label
+			// Sync crosshair hide submenu label
 			auto crosshairModeLabel = [](int mode) -> std::string {
 				switch (mode) {
 					case 0:  return "关";
@@ -323,24 +460,24 @@ void InGameMenu::InitConfigSwitches() {
 			};
 			adsMenu->updateSubMenuItemName("ads_crosshair", "ADS状态隐藏准星 [" + crosshairModeLabel(G::Vars.adsHideCrosshairMode) + "]");
 
-			// Sync per-weapon crosshair pipeline state toggles
+			// Sync per-weapon crosshair toggles
 			auto crosshairMenu = FindMenuById("ads_crosshair");
 			if (crosshairMenu) {
 				crosshairMenu->setSwitchStateByName("手枪", G::Vars.adsHideCrosshairPistol);
 				crosshairMenu->setSwitchStateByName("双持手枪", G::Vars.adsHideCrosshairPistolDual);
 				crosshairMenu->setSwitchStateByName("UZI", G::Vars.adsHideCrosshairUzi);
 				crosshairMenu->setSwitchStateByName("木喷", G::Vars.adsHideCrosshairPumpShotgun);
-				crosshairMenu->setSwitchStateByName("连喷", G::Vars.adsHideCrosshairAutoShotgun);
+				crosshairMenu->setSwitchStateByName("一代连喷", G::Vars.adsHideCrosshairAutoShotgun);
 				crosshairMenu->setSwitchStateByName("M16", G::Vars.adsHideCrosshairM16A1);
-				crosshairMenu->setSwitchStateByName("15连", G::Vars.adsHideCrosshairHuntingRifle);
+				crosshairMenu->setSwitchStateByName("一代连狙", G::Vars.adsHideCrosshairHuntingRifle);
 				crosshairMenu->setSwitchStateByName("MAC10", G::Vars.adsHideCrosshairMac10);
 				crosshairMenu->setSwitchStateByName("铁喷", G::Vars.adsHideCrosshairChromeShotgun);
 				crosshairMenu->setSwitchStateByName("SCAR", G::Vars.adsHideCrosshairScar);
-				crosshairMenu->setSwitchStateByName("30连", G::Vars.adsHideCrosshairMilitarySniper);
-				crosshairMenu->setSwitchStateByName("SPAS", G::Vars.adsHideCrosshairSpas);
+				crosshairMenu->setSwitchStateByName("二代连狙", G::Vars.adsHideCrosshairMilitarySniper);
+				crosshairMenu->setSwitchStateByName("二代连喷", G::Vars.adsHideCrosshairSpas);
 				crosshairMenu->setSwitchStateByName("榴弹发射器", G::Vars.adsHideCrosshairGrenadeLauncher);
 				crosshairMenu->setSwitchStateByName("AK47", G::Vars.adsHideCrosshairAK47);
-				crosshairMenu->setSwitchStateByName("沙鹰", G::Vars.adsHideCrosshairDeagle);
+				crosshairMenu->setSwitchStateByName("马格南", G::Vars.adsHideCrosshairDeagle);
 				crosshairMenu->setSwitchStateByName("MP5", G::Vars.adsHideCrosshairMP5);
 				crosshairMenu->setSwitchStateByName("SG552", G::Vars.adsHideCrosshairSSG552);
 				crosshairMenu->setSwitchStateByName("AWP", G::Vars.adsHideCrosshairAWP);
@@ -356,7 +493,7 @@ void InGameMenu::InitConfigSwitches() {
 					default: return "关闭";
 				}
 			};
-			// Scope subGPU profiler overlays are children of ads_scope_weapons, not ads directly
+			// Scope submenus are children of ads_scope_weapons, not ads directly
 			auto scopeWeaponMenu = FindMenuById("ads_scope_weapons");
 			if (scopeWeaponMenu) {
 				scopeWeaponMenu->updateSubMenuItemName("ads_ssg552", "SG552 ADS设置 [" + scopeLabel(G::Vars.adsScopeSSG552) + "]");
@@ -365,6 +502,21 @@ void InGameMenu::InitConfigSwitches() {
 				scopeWeaponMenu->updateSubMenuItemName("ads_scout", "SCOUT ADS设置 [" + scopeLabel(G::Vars.adsScopeScout) + "]");
 				scopeWeaponMenu->updateSubMenuItemName("ads_awp", "AWP ADS设置 [" + scopeLabel(G::Vars.adsScopeAWP) + "]");
 			}
+		}
+	}
+
+	// Sync Polymorphism coexist menu state from loaded config
+	{
+		std::string pmLabel = "模式 [" + GetPolyModeLabel(G::Vars.modelPolymorphismMode) + "]";
+		auto coexistMenu = FindMenuById("poly_coexist");
+		if (coexistMenu) {
+			coexistMenu->setSwitchStateByName("*不替换W模", G::Vars.modelPolymorphismNoWorldModelReplace);
+			coexistMenu->setSwitchStateByName("*停用默认MOD", G::Vars.modelPolymorphismNoDefaultVModel);
+			coexistMenu->updateSubMenuItemName("polymode", pmLabel);
+		}
+		auto polyModeMenu = FindMenuById("polymode");
+		if (polyModeMenu) {
+			polyModeMenu->setTitle(pmLabel);
 		}
 	}
 }
