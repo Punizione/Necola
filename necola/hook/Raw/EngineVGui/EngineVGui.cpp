@@ -4,6 +4,8 @@
 #include "../../Feature/ModPolymorphism/ModPolymorphism.h"
 #include "../../Feature/MenuManager/MenuManager.h"
 #include "../../Feature/AdsSupport/AdsSupport.h"
+#include "../../Feature/ViewModelAddon/ViewModelAddonEditor.h"
+#include "../../Feature/ViewModelAddon/ViewModelAddonEditorInput.h"
 
 using namespace Hooks;
 
@@ -11,6 +13,11 @@ void __fastcall EngineVGui::Paint::Detour(void* ecx, void* edx, int mode)
 {
 
 	Table.Original<FN>(Index)(ecx, edx, mode);
+
+	// Run after the engine's own VGUI paint/cursor update. An editor closed by
+	// a mouse press keeps this pending until the matching release has arrived.
+	if(mode == PAINT_INGAMEPANELS)
+		F::ViewModelAddonEditorInputMgr.UpdateGameplayCursorRestore();
 	
 	if(G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled()) {
 		F::Polymorphism.CacheEntityPolyInVGui();
@@ -89,7 +96,10 @@ void __fastcall EngineVGui::Paint::Detour(void* ecx, void* edx, int mode)
 	}
 
 	if(mode == PAINT_INGAMEPANELS) {
-		F::MenuMgr.Draw();
+		if(F::ViewModelAddonEditorMgr.IsActive())
+			F::ViewModelAddonEditorMgr.Paint();
+		else
+			F::MenuMgr.Draw();
 	}
 	
 }

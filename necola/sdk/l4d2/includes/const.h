@@ -2512,6 +2512,17 @@ enum Activity
 	MIXED_ACT_TERTIARY_VM_IDLE_TO_LOWERED,   // MIXED0 → MIXED3 direct
 	MIXED_ACT_FOURTH_VM_IDLE_TO_LOWERED,     // MIXED0 → MIXED4 direct
 
+	// ADS/MIXED steady lowered-idle activities.  The engine-native
+	// ACT_PRIMARY_VM_IDLE_LOWERED and ACT_SECONDARY_VM_IDLE_LOWERED already
+	// exist above; these custom entries complete the level 3/4 and MIXED sets.
+	ACT_TERTIARY_VM_IDLE_LOWERED,
+	ACT_FOURTH_VM_IDLE_LOWERED,
+	MIXED_ACT_VM_IDLE_LOWERED,
+	MIXED_ACT_PRIMARY_VM_IDLE_LOWERED,
+	MIXED_ACT_SECONDARY_VM_IDLE_LOWERED,
+	MIXED_ACT_TERTIARY_VM_IDLE_LOWERED,
+	MIXED_ACT_FOURTH_VM_IDLE_LOWERED,
+
 };
 
 enum ClientFrameStage_t {
@@ -3424,6 +3435,18 @@ private:
 	char	m_pArgvBuffer[ COMMAND_MAX_LENGTH ];
 	const char*	m_ppArgv[ COMMAND_MAX_ARGC ];
 };
+
+inline int CCommand::ArgC() const
+{
+	return m_nArgc;
+}
+
+inline const char* CCommand::Arg(int nIndex) const
+{
+	return nIndex >= 0 && nIndex < m_nArgc && m_ppArgv[nIndex]
+		? m_ppArgv[nIndex]
+		: "";
+}
 
 
 

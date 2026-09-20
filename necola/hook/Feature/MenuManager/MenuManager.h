@@ -12,9 +12,13 @@
 
 
 #include "../WeaponParticleModify/EngineParticleManager.h"
-#include "../DamageShower/DamageShower.h"
 #include "../AdsSupport/AdsSupport.h"
+#include "../AdsSupport/EmptyReloadController.h"
+#include "../AdsSupport/AdsScopeRenderTarget.h"
 #include "../ModPolymorphism/ModPolymorphism.h"
+#include "../ViewModelAddon/ViewModelAddonCatalog.h"
+#include "../ViewModelAddon/ViewModelAddonEditor.h"
+#include "../ViewModelAddon/ViewModelAddonManager.h"
 #include "../../../sdk/utils/FeatureConfigManager.h"
 
 
@@ -313,25 +317,18 @@ public:
 		// rootMenu->addSwitch("击杀反馈", false, [](bool enabled) { 
 		// 	I::EngineClient->ClientCmd("necola_menu");
 		// });
-		// rootMenu->addSwitch("命中反馈", false, [](bool enabled) {
-		// 	I::EngineClient->ClientCmd("necola_menu");
-		// });
-		// rootMenu->addSwitch("伤害显示", false, [](bool enabled) { 
-		// 	I::EngineClient->ClientCmd("necola_menu");
-		// });
-		// auto dmgMenu = rootMenu->addSubMenu("伤害显示", "damage", "伤害显示");
 		auto seqMenu = rootMenu->addSubMenu("序列修正", "seq", "序列修正");
 		auto polyCoexistMenu = rootMenu->addSubMenu("同模共存", "poly_coexist", "同模共存");
-		// auto hitMenu = rootMenu->addSubMenu("命中反馈", "hit", "命中反馈");
 		auto tracerMenu = rootMenu->addSubMenu("曳光弹特效", "tracer", "曳光弹特效");
 		auto muzzleMenu = rootMenu->addSubMenu("枪口火焰特效", "muzzle", "枪口火焰特效");
 		auto sceneMenu = rootMenu->addSubMenu("场景特效", "scene", "场景特效");
 		auto killCountMenu = rootMenu->addSubMenu("击杀计数类型", "kill_count", "击杀计数类型");
 		auto adsMenu = rootMenu->addSubMenu("ADS功能", "ads", "ADS功能");
 		auto inspectMenu = rootMenu->addSubMenu("主动检视", "inspect", "主动检视");
+		auto viewModelAddonMenu = rootMenu->addSubMenu(
+			"ViewModel挂件", "viewmodel_addons", "ViewModel挂件目录");
 
 		registerMenu(seqMenu);
-		//registerMenu(hitMenu);
 		registerMenu(tracerMenu);
 		registerMenu(muzzleMenu);
 		registerMenu(sceneMenu);
@@ -339,6 +336,27 @@ public:
 		registerMenu(polyCoexistMenu);
 		registerMenu(adsMenu);
 		registerMenu(inspectMenu);
+		registerMenu(viewModelAddonMenu);
+		if(viewModelAddonMenu) {
+			viewModelAddonMenu->addOption("打开挂件编辑器", [this]() {
+				const bool restoreMenu = IsVisible();
+				if(restoreMenu) Toggle();
+				std::string result;
+				if(!F::ViewModelAddonEditorMgr.Open(result)) {
+					if(G::Vars.viewModelAddonLog)
+						spdlog::warn("[ViewModelAddonEditor] {}", result);
+				}
+			});
+			viewModelAddonMenu->addSwitch("启用ViewModel挂件运行时",
+				F::ViewModelAddonMgr.RuntimeEnabled(), [](bool enabled) {
+					if(!F::ViewModelAddonMgr.SetRuntimeEnabled(enabled)) {
+						if(G::Vars.viewModelAddonLog) {
+							spdlog::warn("[ViewModelAddon] Failed to persist runtime switch "
+								"to FeatureConfig.json");
+						}
+					}
+				});
+		}
 
 		// 序列修正-武器独立开关设置 submenu
 		if (seqMenu) {
@@ -538,69 +556,165 @@ public:
 			}
 		}
 
-		/*
-		if( hitMenu ) {
-			
-			hitMenu->addSwitch("准星反馈", G::Vars.enableHitMarker, [](bool enabled) {
-				G::Vars.enableHitMarker = enabled;
-			});
-
-			hitMenu->addSwitch("伤害显示", G::Vars.enableDamageShower, [](bool enabled) {
-				G::Vars.enableDamageShower = enabled;
-			});
-			
-			
-			const std::string& currParticle = F::DMGShower.getDmgParticle();
-			std::string particleLabel = currParticle.empty() ? "伤害显示样式" : "伤害显示样式 (" + currParticle + ")";
-			auto dmgMenu = hitMenu->addSubMenu(particleLabel, "damage", "伤害显示样式");
-			registerMenu(dmgMenu);
-
-			int currDist = (int)F::DMGShower.maxDistance;
-			std::string distLabel = "伤害显示距离 (" + std::to_string(currDist) + ")";
-			auto distMenu = hitMenu->addSubMenu(distLabel, "damage_distance", "伤害显示距离");
-			registerMenu(distMenu);
-			if (distMenu) {
-				const int distances[] = { 500, 600, 700, 800, 900, 1000};
-				for (int d : distances) {
-					distMenu->addOption(std::to_string(d), [d, hitMenu]() {
-						F::DMGShower.setMaxDistance(static_cast<float>(d));
-						hitMenu->updateSubMenuItemName("damage_distance", "伤害显示距离 (" + std::to_string(d) + ")");
-					});
-				}
-			}
-
-			int currIntervalMs = static_cast<int>(std::round(F::DMGShower.dmgDisplayInterval * 1000.0f));
-			std::string intervalLabel = "伤害显示间隔 (" + std::to_string(currIntervalMs) + "ms)";
-			auto intervalMenu = hitMenu->addSubMenu(intervalLabel, "damage_interval", "伤害显示间隔");
-			registerMenu(intervalMenu);
-			if (intervalMenu) {
-				const int intervals[] = { 10, 20, 30, 50 };
-				for (int ms : intervals) {
-					intervalMenu->addOption(std::to_string(ms) + "ms", [ms, hitMenu]() {
-						F::DMGShower.setDmgDisplayInterval(ms / 1000.0f);
-						hitMenu->updateSubMenuItemName("damage_interval", "伤害显示间隔 (" + std::to_string(ms) + "ms)");
-					});
-				}
-			}
-			
-		}
-		*/
-
-		
-		
 		if (adsMenu) {
+			{
+				auto scopeEnhancementMenu = adsMenu->addSubMenu(
+					"镜内增强", "ads_scope_enhancement", "镜内增强");
+				registerMenu(scopeEnhancementMenu);
+				if (scopeEnhancementMenu) {
+					scopeEnhancementMenu->addSwitch(
+						"功能开关",
+						G::Vars.adsScopeRenderTarget,
+						[](bool state) {
+							G::Vars.adsScopeRenderTarget = state;
+							F::AdsScopeRT.OnFeatureEnabledChanged(
+								state, F::AdsMgr.IsAdsActive());
+							nlohmann::json doc = NecolaConfig::LoadConfig();
+							F::AdsMgr.SaveConfig(doc);
+							NecolaConfig::SaveConfig(doc);
+						});
+
+					scopeEnhancementMenu->addSwitch(
+						"全局保存缩放倍率",
+						G::Vars.adsScopeSaveZoom,
+						[](bool state) {
+							F::AdsScopeRT.SetSaveZoom(state);
+							nlohmann::json doc = NecolaConfig::LoadConfig();
+							F::AdsMgr.SaveConfig(doc);
+							NecolaConfig::SaveConfig(doc);
+						});
+
+					scopeEnhancementMenu->addSwitch(
+						"使用滚轮缩放",
+						G::Vars.adsScopeWheelZoom,
+						[](bool state) {
+							G::Vars.adsScopeWheelZoom = state;
+							nlohmann::json doc = NecolaConfig::LoadConfig();
+							F::AdsMgr.SaveConfig(doc);
+							NecolaConfig::SaveConfig(doc);
+						});
+
+					scopeEnhancementMenu->addOption("", nullptr, false);
+					scopeEnhancementMenu->addOption("", nullptr, false);
+
+					scopeEnhancementMenu->addOption(
+						"放大",
+						[]() {
+							if (I::EngineClient) {
+								I::EngineClient->ClientCmd("necola_ads_scope_zoom_in");
+							}
+						});
+
+					scopeEnhancementMenu->addOption(
+						"缩小",
+						[]() {
+							if (I::EngineClient) {
+								I::EngineClient->ClientCmd("necola_ads_scope_zoom_out");
+							}
+						});
+				}
+			}
+
 			adsMenu->addSwitch("启用ADS", G::Vars.enableAdsSupport, [](bool state) {
 				G::Vars.enableAdsSupport = state;
 				if (state) {
 					F::AdsMgr.Init();
 				} else {
 					// 关闭时强制退出ADS状态
+					F::AdsMgr.OnHoldAdsConfigurationChanged();
 					F::AdsMgr.ForceExitADS();
 				}
 				nlohmann::json doc = NecolaConfig::LoadConfig();
 				F::AdsMgr.SaveConfig(doc);
 				NecolaConfig::SaveConfig(doc);
 			});
+
+			adsMenu->addSwitch("空仓换弹动画", G::Vars.adsEmptyReload, [](bool state) {
+				G::Vars.adsEmptyReload = state;
+				if(!state) F::EmptyReloadMgr.Clear("menu_disabled");
+				nlohmann::json doc = NecolaConfig::LoadConfig();
+				F::AdsMgr.SaveConfig(doc);
+				NecolaConfig::SaveConfig(doc);
+			});
+
+			{
+				auto holdModeLabel = [](int mode) -> std::string {
+					switch (mode) {
+						case 0:  return "全局关";
+						case 1:  return "全局开";
+						case 2:  return "自定义";
+						default: return "全局关";
+					}
+				};
+
+				std::string holdLabel = "长按时切换ADS [" + holdModeLabel(G::Vars.adsHoldMode) + "]";
+				auto holdModeMenu = adsMenu->addSubMenu(
+					holdLabel, "ads_hold_mode",
+					"长按时切换ADS");
+				registerMenu(holdModeMenu);
+				if (holdModeMenu) {
+					auto setHoldMode = [this, holdModeLabel](int mode) {
+						G::Vars.adsHoldMode = mode;
+						F::AdsMgr.OnHoldAdsConfigurationChanged();
+						nlohmann::json doc = NecolaConfig::LoadConfig();
+						F::AdsMgr.SaveConfig(doc);
+						NecolaConfig::SaveConfig(doc);
+						auto a = FindMenuById("ads");
+						if (a) {
+							a->updateSubMenuItemName(
+								"ads_hold_mode",
+								"长按时切换ADS [" + holdModeLabel(mode) + "]");
+						}
+					};
+					holdModeMenu->addOption("全局关", [setHoldMode]() { setHoldMode(0); });
+					holdModeMenu->addOption("全局开", [setHoldMode]() { setHoldMode(1); });
+					holdModeMenu->addOption("自定义", [setHoldMode]() { setHoldMode(2); });
+
+					auto holdWeaponMenu = holdModeMenu->addSubMenu(
+						"长按ADS武器设置", "ads_hold_weapons", "长按ADS武器设置");
+					registerMenu(holdWeaponMenu);
+					if (holdWeaponMenu) {
+						struct HoldAdsEntry {
+							const char* name;
+							int weaponId;
+							bool* varPtr;
+						};
+						HoldAdsEntry entries[] = {
+							{"手枪",       NECOLA_WEAPON_PISTOL,           &G::Vars.adsHoldPistol},
+							{"双持手枪",   NECOLA_WEAPON_PISTOL_DUAL,      &G::Vars.adsHoldPistolDual},
+							{"马格南",     NECOLA_WEAPON_DEAGLE,           &G::Vars.adsHoldDeagle},
+							{"UZI",        NECOLA_WEAPON_UZI,              &G::Vars.adsHoldUzi},
+							{"MAC10",      NECOLA_WEAPON_MAC10,            &G::Vars.adsHoldMac10},
+							{"MP5",        NECOLA_WEAPON_MP5,              &G::Vars.adsHoldMP5},
+							{"木喷",       NECOLA_WEAPON_PUMP_SHOTGUN,     &G::Vars.adsHoldPumpShotgun},
+							{"铁喷",       NECOLA_WEAPON_CHROME_SHOTGUN,   &G::Vars.adsHoldChromeShotgun},
+							{"一代连喷",   NECOLA_WEAPON_AUTO_SHOTGUN,     &G::Vars.adsHoldAutoShotgun},
+							{"二代连喷",   NECOLA_WEAPON_SPAS,             &G::Vars.adsHoldSpas},
+							{"M16",        NECOLA_WEAPON_M16A1,            &G::Vars.adsHoldM16A1},
+							{"SCAR",       NECOLA_WEAPON_SCAR,             &G::Vars.adsHoldScar},
+							{"AK47",       NECOLA_WEAPON_AK47,             &G::Vars.adsHoldAK47},
+							{"SG552",      NECOLA_WEAPON_SSG552,           &G::Vars.adsHoldSSG552},
+							{"一代连狙",   NECOLA_WEAPON_HUNTING_RIFLE,    &G::Vars.adsHoldHuntingRifle},
+							{"二代连狙",   NECOLA_WEAPON_MILITARY_SNIPER,  &G::Vars.adsHoldMilitarySniper},
+							{"SCOUT",      NECOLA_WEAPON_SCOUT,            &G::Vars.adsHoldScout},
+							{"AWP",        NECOLA_WEAPON_AWP,              &G::Vars.adsHoldAWP},
+							{"M60",        NECOLA_WEAPON_M60,              &G::Vars.adsHoldM60},
+							{"榴弹发射器", NECOLA_WEAPON_GRENADE_LAUNCHER, &G::Vars.adsHoldGrenadeLauncher},
+						};
+						for (const auto& entry : entries) {
+							bool* varPtr = entry.varPtr;
+							const int weaponId = entry.weaponId;
+							holdWeaponMenu->addSwitch(entry.name, *varPtr, [varPtr, weaponId](bool state) {
+								*varPtr = state;
+								F::AdsMgr.OnHoldAdsWeaponConfigurationChanged(weaponId);
+								nlohmann::json doc = NecolaConfig::LoadConfig();
+								F::AdsMgr.SaveConfig(doc);
+								NecolaConfig::SaveConfig(doc);
+							});
+						}
+					}
+				}
+			}
 
 			// ADS切换时禁用开火与换弹 (default ON)
 			adsMenu->addSwitch("ADS切换时禁用开火与换弹", G::Vars.adsDisableFireDuringTransition, [](bool state) {
@@ -718,7 +832,7 @@ public:
 					};
 					WeaponPreserveEntry preserveEntries[] = {
 						{"手枪",          &G::Vars.adsPreserveSwitchPistol},
-						{"双手手枪",      &G::Vars.adsPreserveSwitchPistolDual},
+						{"双持手枪",      &G::Vars.adsPreserveSwitchPistolDual},
 						{"马格南",        &G::Vars.adsPreserveSwitchDeagle},
 						{"UZI",           &G::Vars.adsPreserveSwitchUzi},
 						{"MAC10",         &G::Vars.adsPreserveSwitchMac10},
@@ -737,7 +851,20 @@ public:
 						{"AWP",           &G::Vars.adsPreserveSwitchAWP},
 						{"M60",           &G::Vars.adsPreserveSwitchM60},
 						{"榴弹发射器",    &G::Vars.adsPreserveSwitchGrenadeLauncher},
-						{"近战武器",      &G::Vars.adsPreserveSwitchMelee},
+						{"球棒",          &G::Vars.adsPreserveSwitchMeleeBat},
+						{"板球棒",        &G::Vars.adsPreserveSwitchMeleeCricketbat},
+						{"撬棍",          &G::Vars.adsPreserveSwitchMeleeCrowbar},
+						{"吉他",          &G::Vars.adsPreserveSwitchMeleeGuitar},
+						{"消防斧",        &G::Vars.adsPreserveSwitchMeleeFireaxe},
+						{"平底锅",        &G::Vars.adsPreserveSwitchMeleePan},
+						{"高尔夫球杆",    &G::Vars.adsPreserveSwitchMeleeGolfclub},
+						{"武士刀",        &G::Vars.adsPreserveSwitchMeleeKatana},
+						{"匕首",          &G::Vars.adsPreserveSwitchMeleeKnife},
+						{"大砍刀",        &G::Vars.adsPreserveSwitchMeleeMachete},
+						{"干草叉",        &G::Vars.adsPreserveSwitchMeleePitchfork},
+						{"警盾",          &G::Vars.adsPreserveSwitchMeleeShield},
+						{"铲子",          &G::Vars.adsPreserveSwitchMeleeShovel},
+						{"警棍",          &G::Vars.adsPreserveSwitchMeleeTonfa},
 					};
 					for (const auto& e : preserveEntries) {
 						bool* varPtr = e.varPtr;
@@ -1092,6 +1219,7 @@ public:
 	}
 
 	void InitConfigSwitches();
+	void RebuildViewModelAddonCatalogMenu();
 
 
 	 std::shared_ptr<MenuNode> CreateSubMenu(const std::string& parentMenuId, const std::string& newMenuId, const std::string& newMenuTitle) {
@@ -1404,8 +1532,13 @@ public:
 			
 			// Check if item is valid and enabled before executing
 			if (item && item->enabled) {
+				// A callback may rebuild currentMenu and destroy item. Retain only
+				// the metadata needed after execute() before invoking the callback.
+				const MenuItemType itemType = item->type;
+				const std::shared_ptr<MenuNode> subMenu = item->subMenu;
+
 				// Trigger flash animation for ITEM_NORMAL only (not switches or submenus)
-				if (item->type == ITEM_NORMAL && I::GlobalVars) {
+				if (itemType == ITEM_NORMAL && I::GlobalVars) {
 					flashingItemIndex = actualIndex;
 					flashStartTime = I::GlobalVars->curtime;
 					flashCount = 0;
@@ -1416,9 +1549,9 @@ public:
 				item->execute();
 				
 				// 如果是子菜单，进入子菜单
-				if (item->type == ITEM_SUBMENU && item->subMenu) {
-					menuStack.push(item->subMenu);
-					item->subMenu->resetToFirstPage();
+				if (itemType == ITEM_SUBMENU && subMenu) {
+					menuStack.push(subMenu);
+					subMenu->resetToFirstPage();
 				}
 				
 				return true;

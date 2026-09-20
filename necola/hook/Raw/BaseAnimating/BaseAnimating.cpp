@@ -5,9 +5,34 @@
 #include "../../Feature/WeaponParticleModify/EngineParticleManager.h"
 #include "../../Feature/SequenceModify/SequenceModify.h"
 #include "../../Feature/AdsSupport/AdsSupport.h"
+#include "../../Feature/AdsSupport/EmptyReloadController.h"
 #include "../../Feature/BodygroupFix/BodygroupFix.h"
 
 using namespace Hooks;
+
+static C_TerrorWeapon* ResolveModeCWeaponForLocalViewModel(
+		C_BaseViewModel* viewModel) {
+	if (!viewModel || !I::EngineClient || !I::ClientEntityList
+			|| !I::EngineClient->IsConnected() || !I::EngineClient->IsInGame()) {
+		return nullptr;
+	}
+	auto* localEntity = I::ClientEntityList->GetClientEntity(
+		I::EngineClient->GetLocalPlayer());
+	C_TerrorPlayer* local = localEntity
+		? localEntity->As<C_TerrorPlayer*>() : nullptr;
+	auto* localViewModelEntity = local && !local->deadflag()
+		? local->m_hViewModel().Get() : nullptr;
+	C_BaseViewModel* localViewModel = localViewModelEntity
+		? localViewModelEntity->As<C_BaseViewModel*>() : nullptr;
+	if (localViewModel != viewModel) return nullptr;
+	auto* activeEntity = local->GetActiveWeapon();
+	auto* viewModelWeaponEntity = viewModel->m_hWeapon().Get();
+	C_TerrorWeapon* active = activeEntity
+		? activeEntity->As<C_TerrorWeapon*>() : nullptr;
+	C_TerrorWeapon* viewModelWeapon = viewModelWeaponEntity
+		? viewModelWeaponEntity->As<C_TerrorWeapon*>() : nullptr;
+	return active && active == viewModelWeapon ? active : nullptr;
+}
 
 
 void __fastcall BaseAnimating::SetSequence::Detour(C_BaseAnimating* pThis, void* edx, int nSequence)
@@ -42,6 +67,31 @@ void __fastcall BaseAnimating::SetSequence::Detour(C_BaseAnimating* pThis, void*
 int __cdecl BaseAnimating::RecvProxySequenceViewModel::Detour(CRecvProxyData* pDataConst, void* pStruct, void* pOut)
 {
 	CRecvProxyData* pData = const_cast<CRecvProxyData*>(pDataConst);
+
+	// This direct ViewModel sequence proxy is separate from SequenceModify's
+	// layer/parity proxies. Observe its original server activity for Mode C too,
+	// while leaving the proxy value untouched.
+	if (G::Vars.enableAdsSupport && F::AdsMgr.IsModeCSession()
+			&& I::EngineClient && I::ClientEntityList
+			&& I::EngineClient->IsConnected() && I::EngineClient->IsInGame()) {
+		auto* viewModel = reinterpret_cast<C_BaseViewModel*>(pStruct);
+		auto* localEntity = I::ClientEntityList->GetClientEntity(
+			I::EngineClient->GetLocalPlayer());
+		C_TerrorPlayer* local = localEntity
+			? localEntity->As<C_TerrorPlayer*>() : nullptr;
+		auto* localViewModelEntity = local && !local->deadflag()
+			? local->m_hViewModel().Get() : nullptr;
+		C_BaseViewModel* localViewModel = localViewModelEntity
+			? localViewModelEntity->As<C_BaseViewModel*>() : nullptr;
+		if (viewModel && viewModel == localViewModel) {
+			C_BaseAnimating* anim = viewModel->GetBaseAnimating();
+			const int activity = anim
+				? anim->GetSequenceActivityOffset(pData->m_Value.m_Int) : -1;
+			C_TerrorWeapon* weapon = ResolveModeCWeaponForLocalViewModel(viewModel);
+			if (weapon && activity != -1)
+				F::AdsMgr.ObserveModeCWeaponActivity(weapon, activity);
+		}
+	}
 
 	// ADS/MIXED: 武器entindex校验——若当前武器与ADS缓存的武器不匹配，静默退出ADS/MIXED
 	// 同时检测手枪单持/双持状态变化（共享同一entindex/ClassID）
@@ -98,9 +148,60 @@ int __cdecl BaseAnimating::RecvProxySequenceChanged::Detour(CRecvProxyData* pDat
 }
 
 int __fastcall BaseAnimating::SelectWeightedSequence::Detour(C_BaseAnimating* pThis, void* edx, int activity) {
+	bool polyModelReady = true;
+	bool isLocalViewModel = false;
+	C_BaseViewModel* localViewModel = nullptr;
+	ClientClass* pClass = pThis ? pThis->GetClientClass() : nullptr;
+	if (pClass && pClass->m_ClassID == CTerrorViewModel) {
+		C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
+		C_BaseViewModel* pLocalVM = pLocal ? pLocal->m_hViewModel()->As<C_BaseViewModel*>() : nullptr;
+		isLocalViewModel = pLocalVM && pLocalVM->entindex() == pThis->entindex();
+		if (pLocalVM && pLocalVM->GetBaseAnimating() == pThis)
+			localViewModel = pLocalVM;
+	}
+	if (G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled()
+		&& isLocalViewModel) {
+		// ADS sequence lookup must use the model selected by ModPoly.  During a
+		// weapon-switch model race, defer to the original path instead of selecting
+		// an index from the previous model's sequence table.
+		polyModelReady = F::Polymorphism.SyncViewModelToActiveWeapon();
+	}
+	if (G::Vars.enableAdsSupport && isLocalViewModel
+			&& F::AdsMgr.IsModeCSession()) {
+		C_TerrorWeapon* weapon = ResolveModeCWeaponForLocalViewModel(localViewModel);
+		if (weapon) F::AdsMgr.ObserveModeCWeaponActivity(weapon, activity);
+	}
+
+	C_TerrorWeapon* emptyReloadWeapon = isLocalViewModel
+		? ResolveModeCWeaponForLocalViewModel(localViewModel) : nullptr;
+	if (emptyReloadWeapon) {
+		F::EmptyReloadMgr.ObserveActivity(emptyReloadWeapon, activity);
+		if (polyModelReady) {
+			F::EmptyReloadChoice emptyReloadChoice;
+			if (F::EmptyReloadMgr.TryResolve(localViewModel,
+					emptyReloadWeapon, activity, emptyReloadChoice)) {
+				if (F::SModify.insideSetIdealActivity) {
+					F::SModify.insideSetIdealActivityPickedAct =
+						emptyReloadChoice.sourceActivity;
+					F::SModify.insideSetIdealActivityPickedSeq =
+						emptyReloadChoice.selectedSequence;
+					F::SModify.insideSetIdealActivityPickedByNecola = true;
+				} else if (G::Vars.animSequenceModify && I::GlobalVars) {
+					F::SModify.RecordLocalChoice(
+						emptyReloadChoice.selectedSequence,
+						emptyReloadChoice.sourceActivity,
+						emptyReloadWeapon->entindex(),
+						I::GlobalVars->curtime);
+				}
+				return emptyReloadChoice.selectedSequence;
+			}
+		}
+	}
+
 	// ADS: Activity重定向（捕获引擎直接调用SWS的场景，如近战推击）
 	if (G::Vars.enableAdsSupport && F::AdsMgr.IsAdsActive()
-		&& pThis->GetClientClass()->m_ClassID == CTerrorViewModel) {
+		&& !F::AdsMgr.IsModeCSession()
+		&& pThis->GetClientClass()->m_ClassID == CTerrorViewModel && polyModelReady) {
 		int adsActivity = F::AdsMgr.GetAdsRemappedActivity(activity);
 		if (adsActivity != -1) {
 			// For Necola custom activities (>= 2001), the engine's SelectWeightedSequence
@@ -191,36 +292,6 @@ int __fastcall BaseAnimating::SelectWeightedSequence::Detour(C_BaseAnimating* pT
 		// spdlog::info("[SelectWeightedSequence] m_ClassID is CTerrorViewModel {}  ", pThis->GetClientClass()->m_ClassID == CTerrorViewModel);
 	}
 
-	// Sync viewmodel to _ncl model before native SWS.
-	// Ensures both the RECORD-LOCAL path (direct) and the
-	// insideSetIdealActivity capture (resolved) get sequences
-	// from the _ncl model, not the original.
-	if (G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled() && G::Vars.animSequenceModify
-			&& pThis->GetClientClass()->m_ClassID == CTerrorViewModel
-			&& G::Util.isNecolaActivity(activity)) {
-		C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
-		if (pLocal && !pLocal->deadflag()) {
-			C_BaseViewModel* pLocalVM = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
-			if (pLocalVM && pLocalVM->entindex() == pThis->entindex()) {
-				C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
-				if(pWeapon && G::WeaponPoly.containsEntity(pWeapon->entindex())) {
-					if ( pWeapon->GetWeaponID() == NECOLA_WEAPON_MELEE) {
-						int nclIdx = pWeapon->m_iViewModelIndex();
-						const model_t* nclModel = I::ModelInfo->GetModel(nclIdx);
-						if (nclModel && strstr(I::ModelInfo->GetModelName(nclModel), "_ncl")) {
-							if (pThis->m_nModelIndex() != nclIdx) {
-								pThis->m_nModelIndex() = nclIdx;
-							}
-							if (pThis->GetModel() != nclModel) {
-								pThis->SetModelInternalOffset(I::ModelInfo->GetModelName(nclModel));
-							}
-						}
-					}
-				}
-				
-			}
-		}
-	}
 	int seq = Func.Original<FN>()(pThis, edx, activity);
 	/*
 	if (pThis->GetClientClass()->m_ClassID == CTerrorViewModel && activity != ACT_VM_IDLE && G::Vars.sequenceLog) {
@@ -230,18 +301,16 @@ int __fastcall BaseAnimating::SelectWeightedSequence::Detour(C_BaseAnimating* pT
 	// For actions that bypass SetIdealActivity / SendWeaponAnim (e.g. melee weapon
 	// pushes using ACT_VM_SECONDARYATTACK_LAYER), the engine calls
 	// SelectWeightedSequence directly on the viewmodel.  The engine's natural
-	// randomization may return different sequences on consecutive pushes (e.g.
-	// seq 7 then seq 23 for knife push), and its post-call code detects the
-	// change to restart the animation layer.
+	// prediction-seeded randomization can repeatedly return the first sequence
+	// even when multiple candidates have equal weight.
 	//
 	// Problem: when the server's network update arrives later, HookedLayerSequence
 	// enters FRESH-PICK (because no locallyChosenSeq was set — SetIdealActivity
-	// never ran) and calls SelectRandomSequence, which may return the same sequence
-	// every time (e.g. always seq 7), overwriting the engine's varied local pick
-	// and preventing animation restart.
+	// never ran) and calls SelectRandomSequence independently, which can disagree
+	// with the sequence already started locally and restart the animation.
 	//
-	// Fix: record the engine's natural pick here so HookedLayerSequence enters
-	// LOCAL-REUSE instead of FRESH-PICK, preserving the engine's randomization.
+	// Fix: choose with Necola's independent RNG once per action and record that
+	// exact value so HookedLayerSequence enters LOCAL-REUSE instead of FRESH-PICK.
 	//
 	// IMPORTANT: skip recording when insideSetIdealActivity is true — in that case,
 	// SetIdealActivity has its own sequence-picking + ForceApply logic.
@@ -249,18 +318,55 @@ int __fastcall BaseAnimating::SelectWeightedSequence::Detour(C_BaseAnimating* pT
 	// a2 was NOT (e.g. ACT_VM_RELOAD=193 → ACT_VM_RELOAD_LAYER=1264), capture the
 	// pick in insideSetIdealActivityPickedAct/Seq so SetIdealActivity::Detour can
 	// handle it after the original call returns.
-	if (G::Vars.animSequenceModify && seq != -1
+	if (G::Vars.animSequenceModify && polyModelReady && seq != -1
 		&& pThis->GetClientClass()->m_ClassID == CTerrorViewModel
 		&& activity != ACT_VM_IDLE
 		&& G::Util.isNecolaActivity(activity)) {
 		if (F::SModify.insideSetIdealActivity) {
-			// Capture the engine's pick for the non-Necola SetIdealActivity path.
-			// SetIdealActivity::Detour reads these fields after the original call
-			// to handle actions like reload (ACT_VM_RELOAD → ACT_VM_RELOAD_LAYER)
-			// where SetIdealActivity is called with a raw (non-layer) activity that
-			// isNecolaActivity() does not recognise directly.
+			// The engine's weighted selector is prediction-seeded and can repeatedly
+			// return the first equal-weight sequence.  Select once with Necola's RNG
+			// at the action boundary, then return the cached result for repeated SIA
+			// calls inside the 0.15 s burst.  Returning our pick here lets the original
+			// SetIdealActivity start the same sequence that the network proxies reuse,
+			// so fairness does not reintroduce a one-frame correction/flicker.
+			bool pickedByNecola = false;
+			C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
+			if (pLocal && !pLocal->deadflag()) {
+				C_BaseViewModel* pLocalVM = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
+				if (pLocalVM && pLocalVM->entindex() == pThis->entindex()) {
+					C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
+					if (pWeapon) {
+						int weaponID = pWeapon->GetWeaponID();
+						if (weaponID == NECOLA_WEAPON_MELEE) {
+							const model_t* model = I::ModelInfo->GetModel(pWeapon->m_iViewModelIndex());
+							if (model) {
+								weaponID = G::Util.getWeaponIDWithViewModelSubtype(I::ModelInfo->GetModelName(model));
+							}
+						}
+						if (weaponID == NECOLA_WEAPON_PISTOL && pWeapon->IsDualWielding()) {
+							weaponID = NECOLA_WEAPON_PISTOL_DUAL;
+						}
+						if (weaponID != -1 && G::Util.IsSequenceModifyEnabledForWeapon(weaponID)
+								&& !F::SequenceModify::ShouldSkipActivity(weaponID, activity)
+								&& F::SequenceModify::IsMeleeRandomActivity(activity)) {
+							const float currentTime = I::GlobalVars->curtime;
+							int selectedSeq = -1;
+							if (F::SModify.CanReuseLocalChoice(activity, pWeapon->entindex(), currentTime)) {
+								selectedSeq = F::SModify.locallyChosenSeq;
+							} else {
+								selectedSeq = pThis->SelectRandomSequence(activity);
+							}
+							if (selectedSeq != -1) {
+								seq = selectedSeq;
+								pickedByNecola = true;
+							}
+						}
+					}
+				}
+			}
 			F::SModify.insideSetIdealActivityPickedAct = activity;
 			F::SModify.insideSetIdealActivityPickedSeq = seq;
+			F::SModify.insideSetIdealActivityPickedByNecola = pickedByNecola;
 			return seq;
 		}
 
@@ -284,27 +390,29 @@ int __fastcall BaseAnimating::SelectWeightedSequence::Detour(C_BaseAnimating* pT
 					if (weaponID != -1 && G::Util.IsSequenceModifyEnabledForWeapon(weaponID)
 						&& !F::SequenceModify::ShouldSkipActivity(weaponID, activity)) {
 
-						// Time-based debounce: avoid re-recording on every repeated
-						// call within one action (e.g. engine retransmits).
-						// Unlike ApplyIdealActivityPick (SetIdealActivity path),
-						// this path does NOT use a permanent debounce — actions
-						// that bypass SetIdealActivity (e.g. melee pushes via
-						// ACT_VM_SECONDARYATTACK_LAYER) call SelectWeightedSequence
-						// once per new action, so permanent debounce would prevent
-						// consecutive same-activity pushes from getting new random
-						// sequence picks.  The time-based window is sufficient to
-						// suppress duplicate calls within a single action while
-						// allowing fresh picks for the next action.
+						// Repeated calls in one action must return the already-playing
+						// local choice.  At the next action boundary, use Necola's RNG
+						// instead of the prediction-seeded engine result.
 						float currentTime = I::GlobalVars->curtime;
-						if (F::SModify.locallyChosenAct == activity && F::SModify.locallyChosenSeq != -1) {
-							float debounceWindow = F::SequenceModify::kDebounceWindow;
-							if ((currentTime - F::SModify.lastPickTime) < debounceWindow) {
-								return seq;
+						int selectedSeq = -1;
+						if (F::SequenceModify::IsMeleeRandomActivity(activity)) {
+							if (F::SModify.CanReuseLocalChoice(activity, pWeapon->entindex(), currentTime)) {
+								F::SModify.TraceMeleeRngDebounce(pThis, pWeapon->entindex(), weaponID,
+									activity, seq, F::SModify.locallyChosenSeq, "SWS_NECOLA_SELECT");
+								return F::SModify.locallyChosenSeq;
 							}
+							selectedSeq = pThis->SelectRandomSequence(activity);
+							if (selectedSeq != -1) {
+								seq = selectedSeq;
+							}
+						} else if (F::SModify.locallyChosenAct == activity && F::SModify.locallyChosenSeq != -1
+								&& (currentTime - F::SModify.lastPickTime) < F::SequenceModify::kDebounceWindow) {
+							return seq;
 						}
 
-						// Record the engine's natural pick so HookedLayerSequence
+						// Record the action-scoped pick so HookedLayerSequence
 						// uses LOCAL-REUSE instead of FRESH-PICK.
+						F::SModify.ResetAdsParityCoordination();
 						F::SModify.locallyChosenSeq = seq;
 						F::SModify.locallyChosenAct = activity;
 						F::SModify.locallyChosenWeaponEntIdx = pWeapon->entindex();
@@ -324,6 +432,8 @@ int __fastcall BaseAnimating::SelectWeightedSequence::Detour(C_BaseAnimating* pT
 						// engine's new pick via CACHED-PARITY in HookedAnimationParity.
 						F::SModify.lastProcessedAnimParity = -1;
 						F::SModify.animParityChosenSeq = -1;
+						F::SModify.TraceMeleeRngDraw(pThis, pWeapon->entindex(), weaponID,
+							activity, seq, selectedSeq != -1 ? "SWS_NECOLA_SELECT" : "SWS_ENGINE_FALLBACK");
 						if (G::Vars.sequenceLog) spdlog::info("[SeqMod] SelectWeightedSequence: RECORD-LOCAL activity={} seq={} weaponID={}", activity, seq, weaponID);
 					}
 				}

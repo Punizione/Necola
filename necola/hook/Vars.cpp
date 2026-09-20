@@ -32,8 +32,6 @@ void CGlobal_Vars::Load()
 
 
 		// Necola 1.3.1
-		inipp::extract(ini.sections["Necola"]["enableHitMarker"], enableHitMarker);
-		inipp::extract(ini.sections["Necola"]["enableDamageShower"], enableDamageShower);
 		inipp::extract(ini.sections["Necola"]["enableEntityDisslvor"], enableEntityDisslvor);
 		
 		// AdsSupport feature

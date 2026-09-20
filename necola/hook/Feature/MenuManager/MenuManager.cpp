@@ -1,7 +1,5 @@
 #include "MenuManager.h"
 #include "../../Vars.h"
-#include "../HitMarker/HitMarker.h"
-#include "../DamageShower/DamageShower.h"
 #include "../KillStatistics/KillStatistics.h"
 #include "../InspectInitiative/InspectInitiative.h"
 #include <vector>
@@ -59,6 +57,32 @@ void InGameMenu::InitMenuFonts() {
 		inGameMenuFONT = I::MatSystemSurface->CreateFont();
 		I::MatSystemSurface->SetFontGlyphSet(inGameMenuFONT, "Tahoma", 25, 700, 0 , 0, FONTFLAG_OUTLINE, 0, 0);
 	}
+}
+
+void InGameMenu::RebuildViewModelAddonCatalogMenu() {
+	auto catalogMenu = FindMenuById("viewmodel_addons");
+	if(!catalogMenu) return;
+	catalogMenu->clearAllItems();
+	catalogMenu->addOption("打开挂件编辑器", [this]() {
+		const bool restoreMenu = IsVisible();
+		if(restoreMenu) Toggle();
+		std::string result;
+		if(!F::ViewModelAddonEditorMgr.Open(result)) {
+			if(G::Vars.viewModelAddonLog)
+				spdlog::warn("[ViewModelAddonEditor] {}", result);
+		}
+	});
+	catalogMenu->addSwitch("启用ViewModel挂件运行时",
+		F::ViewModelAddonMgr.RuntimeEnabled(), [](bool enabled) {
+			if(!F::ViewModelAddonMgr.SetRuntimeEnabled(enabled)) {
+				if(G::Vars.viewModelAddonLog) {
+					spdlog::warn("[ViewModelAddon] Failed to persist runtime switch "
+						"to FeatureConfig.json");
+				}
+			}
+		});
+	// 早期测试期的状态/清单刷新/逐挂件详情/清单问题子菜单已移除：
+	// 挂件清单不再写入菜单，运行时状态通过编辑器与日志查看。
 }
 
 void InGameMenu::LoadConfigOptions() {
@@ -253,27 +277,6 @@ void InGameMenu::InitParticleMenuOptions() {
         
     }
 
-    std::vector<MenuOptionConfig> damageConfigOption =  G::Particle.getMenuOptionByTypeSorted(4);
-    for (const auto& option : damageConfigOption) {
-    	AddOptionToMenu("damage", option.name, [option, this](){
-    		std::string combinedS = option.particle;
-			F::DMGShower.setDmgParticle(combinedS.c_str());
-			auto hitMenu = FindMenuById("hit");
-			if (hitMenu) {
-				hitMenu->updateSubMenuItemName("damage", "伤害显示样式 (" + option.name + ")");
-			}
-		});
-    }
-
-    // 准星反馈样式选项已暂时停用
-    // std::vector<MenuOptionConfig> hitmarkerConfigOption =  G::Particle.getMenuOptionByTypeSorted(5);
-    // for (const auto& option : hitmarkerConfigOption) {
-    // 	AddOptionToMenu("hitmarker", option.name, [option](){
-    // 		std::string combinedS = option.particle;
-	// 		F::HitMarkerInstance.setHitMarkerParticle(combinedS.c_str());
-	// 	});
-    // }
-	
 }
 
 void InGameMenu::InitConfigSwitches() {
@@ -283,6 +286,11 @@ void InGameMenu::InitConfigSwitches() {
 			rootMenu->setTitle("主菜单");
 		}
 	}
+
+	// The menu tree is constructed before configuration/catalog initialization.
+	// Rebuild the complete add-on page now so its switch, status and catalog all
+	// describe the initialized runtime rather than static-construction defaults.
+	RebuildViewModelAddonCatalogMenu();
 
 	PrependSwitchToMenu("seq", "忽略单喷开火/推击的多动作", G::Vars.ignoreShotgunSequence, [](bool enabled) {
 		G::Vars.ignoreShotgunSequence = enabled;
@@ -360,16 +368,6 @@ void InGameMenu::InitConfigSwitches() {
 			seqWeaponMenu->setSwitchStateByName("肾上腺素",   G::Vars.seqModifyEnableAdrenaline);
 		}
 	}
-	/*
-	PrependSwitchToMenu("hit", "伤害显示", G::Vars.enableDamageShower, [](bool enabled) {
-		G::Vars.enableDamageShower = enabled;
-	});
-	*/
-	// 准星反馈已暂时停用
-	// PrependSwitchToMenu("hit", "准星反馈", G::Vars.enableHitMarker, [](bool enabled) {
-	// 	G::Vars.enableHitMarker = enabled;
-	// });
-
 	AddSwitchToMenu("inspect", "启用主动检视", G::Vars.openInspect, [](bool enabled) {
 		G::Vars.openInspect = enabled;
 		F::Inspect.SaveConfig();
@@ -424,20 +422,12 @@ void InGameMenu::InitConfigSwitches() {
 			std::string("击杀计数类型 (") + modeLabel + ")");
 	}
 
-	// Sync DamageShower menu labels from loaded config
-	{
-		auto hitMenu = FindMenuById("hit");
-		if (hitMenu) {
-			const std::string& currParticle = F::DMGShower.getDmgParticle();
-			std::string particleLabel = currParticle.empty() ? "伤害显示样式" : "伤害显示样式 (" + currParticle + ")";
-			hitMenu->updateSubMenuItemName("damage", particleLabel);
-
-			int currDist = (int)F::DMGShower.maxDistance;
-			hitMenu->updateSubMenuItemName("damage_distance", "伤害显示距离 (" + std::to_string(currDist) + ")");
-
-			int currIntervalMs = static_cast<int>(std::round(F::DMGShower.dmgDisplayInterval * 1000.0f));
-			hitMenu->updateSubMenuItemName("damage_interval", "伤害显示间隔 (" + std::to_string(currIntervalMs) + "ms)");
-		}
+	// Sync the scene play-mode label even when the optional particle feature does
+	// not rebuild its dynamic menu during level initialization.
+	if (auto sceneMenu = FindMenuById("scene")) {
+		const char* playMode = G::Vars.sceneParticlePlayMode == 0 ? "默认" : "跳舞";
+		sceneMenu->updateOptionNameByPrefix(
+			"播放模式", std::string("播放模式【") + playMode + "】");
 	}
 
 	// Sync ADS switch states and scope labels from loaded config
@@ -445,9 +435,130 @@ void InGameMenu::InitConfigSwitches() {
 		auto adsMenu = FindMenuById("ads");
 		if (adsMenu) {
 			adsMenu->setSwitchStateByName("启用ADS", G::Vars.enableAdsSupport);
+			adsMenu->setSwitchStateByName("空仓换弹动画", G::Vars.adsEmptyReload);
 			adsMenu->setSwitchStateByName("ADS切换时禁用开火与换弹", G::Vars.adsDisableFireDuringTransition);
 			adsMenu->setSwitchStateByName("禁用鼠标中键ADS切换", G::Vars.adsDisableMiddleMouseToggle);
 			adsMenu->setSwitchStateByName("禁用E键MIXED切换", G::Vars.adsDisableUseToggle);
+			auto holdModeLabel = [](int mode) -> std::string {
+				switch (mode) {
+					case 0:  return "全局关";
+					case 1:  return "全局开";
+					case 2:  return "自定义";
+					default: return "全局关";
+				}
+			};
+			adsMenu->updateSubMenuItemName(
+				"ads_hold_mode",
+				"长按时切换ADS [" + holdModeLabel(G::Vars.adsHoldMode) + "]");
+
+			auto holdWeaponMenu = FindMenuById("ads_hold_weapons");
+			if (holdWeaponMenu) {
+				holdWeaponMenu->setSwitchStateByName("手枪", G::Vars.adsHoldPistol);
+				holdWeaponMenu->setSwitchStateByName("双持手枪", G::Vars.adsHoldPistolDual);
+				holdWeaponMenu->setSwitchStateByName("马格南", G::Vars.adsHoldDeagle);
+				holdWeaponMenu->setSwitchStateByName("UZI", G::Vars.adsHoldUzi);
+				holdWeaponMenu->setSwitchStateByName("MAC10", G::Vars.adsHoldMac10);
+				holdWeaponMenu->setSwitchStateByName("MP5", G::Vars.adsHoldMP5);
+				holdWeaponMenu->setSwitchStateByName("木喷", G::Vars.adsHoldPumpShotgun);
+				holdWeaponMenu->setSwitchStateByName("铁喷", G::Vars.adsHoldChromeShotgun);
+				holdWeaponMenu->setSwitchStateByName("一代连喷", G::Vars.adsHoldAutoShotgun);
+				holdWeaponMenu->setSwitchStateByName("二代连喷", G::Vars.adsHoldSpas);
+				holdWeaponMenu->setSwitchStateByName("M16", G::Vars.adsHoldM16A1);
+				holdWeaponMenu->setSwitchStateByName("SCAR", G::Vars.adsHoldScar);
+				holdWeaponMenu->setSwitchStateByName("AK47", G::Vars.adsHoldAK47);
+				holdWeaponMenu->setSwitchStateByName("SG552", G::Vars.adsHoldSSG552);
+				holdWeaponMenu->setSwitchStateByName("一代连狙", G::Vars.adsHoldHuntingRifle);
+				holdWeaponMenu->setSwitchStateByName("二代连狙", G::Vars.adsHoldMilitarySniper);
+				holdWeaponMenu->setSwitchStateByName("SCOUT", G::Vars.adsHoldScout);
+				holdWeaponMenu->setSwitchStateByName("AWP", G::Vars.adsHoldAWP);
+				holdWeaponMenu->setSwitchStateByName("M60", G::Vars.adsHoldM60);
+				holdWeaponMenu->setSwitchStateByName("榴弹发射器", G::Vars.adsHoldGrenadeLauncher);
+			}
+
+			auto weaponAdsMenu = FindMenuById("ads_weapon_enable");
+			if (weaponAdsMenu) {
+				weaponAdsMenu->setSwitchStateByName("手枪", G::Vars.adsEnablePistol);
+				weaponAdsMenu->setSwitchStateByName("双持手枪", G::Vars.adsEnablePistolDual);
+				weaponAdsMenu->setSwitchStateByName("马格南", G::Vars.adsEnableDeagle);
+				weaponAdsMenu->setSwitchStateByName("UZI", G::Vars.adsEnableUzi);
+				weaponAdsMenu->setSwitchStateByName("MAC10", G::Vars.adsEnableMac10);
+				weaponAdsMenu->setSwitchStateByName("MP5", G::Vars.adsEnableMP5);
+				weaponAdsMenu->setSwitchStateByName("木喷", G::Vars.adsEnablePumpShotgun);
+				weaponAdsMenu->setSwitchStateByName("铁喷", G::Vars.adsEnableChromeShotgun);
+				weaponAdsMenu->setSwitchStateByName("一代连喷", G::Vars.adsEnableAutoShotgun);
+				weaponAdsMenu->setSwitchStateByName("二代连喷", G::Vars.adsEnableSpas);
+				weaponAdsMenu->setSwitchStateByName("M16", G::Vars.adsEnableM16A1);
+				weaponAdsMenu->setSwitchStateByName("SCAR", G::Vars.adsEnableScar);
+				weaponAdsMenu->setSwitchStateByName("AK47", G::Vars.adsEnableAK47);
+				weaponAdsMenu->setSwitchStateByName("SG552", G::Vars.adsEnableSSG552);
+				weaponAdsMenu->setSwitchStateByName("一代连狙", G::Vars.adsEnableHuntingRifle);
+				weaponAdsMenu->setSwitchStateByName("二代连狙", G::Vars.adsEnableMilitarySniper);
+				weaponAdsMenu->setSwitchStateByName("SCOUT", G::Vars.adsEnableScout);
+				weaponAdsMenu->setSwitchStateByName("AWP", G::Vars.adsEnableAWP);
+				weaponAdsMenu->setSwitchStateByName("M60", G::Vars.adsEnableM60);
+				weaponAdsMenu->setSwitchStateByName("榴弹发射器", G::Vars.adsEnableGrenadeLauncher);
+				weaponAdsMenu->setSwitchStateByName("近战武器", G::Vars.adsEnableMelee);
+			}
+
+			auto preserveModeLabel = [](int mode) -> std::string {
+				switch (mode) {
+					case 0:  return "全局关";
+					case 1:  return "全局开";
+					case 2:  return "自定义";
+					default: return "全局关";
+				}
+			};
+			adsMenu->updateSubMenuItemName(
+				"ads_preserve_switch",
+				"切换时保留ADS状态 [" + preserveModeLabel(G::Vars.adsPreserveSwitchMode) + "]");
+
+			auto preserveMenu = FindMenuById("ads_preserve_switch");
+			if (preserveMenu) {
+				preserveMenu->setSwitchStateByName("手枪", G::Vars.adsPreserveSwitchPistol);
+				preserveMenu->setSwitchStateByName("双持手枪", G::Vars.adsPreserveSwitchPistolDual);
+				preserveMenu->setSwitchStateByName("马格南", G::Vars.adsPreserveSwitchDeagle);
+				preserveMenu->setSwitchStateByName("UZI", G::Vars.adsPreserveSwitchUzi);
+				preserveMenu->setSwitchStateByName("MAC10", G::Vars.adsPreserveSwitchMac10);
+				preserveMenu->setSwitchStateByName("MP5", G::Vars.adsPreserveSwitchMP5);
+				preserveMenu->setSwitchStateByName("木喷", G::Vars.adsPreserveSwitchPumpShotgun);
+				preserveMenu->setSwitchStateByName("铁喷", G::Vars.adsPreserveSwitchChromeShotgun);
+				preserveMenu->setSwitchStateByName("一代连喷", G::Vars.adsPreserveSwitchAutoShotgun);
+				preserveMenu->setSwitchStateByName("二代连喷", G::Vars.adsPreserveSwitchSpas);
+				preserveMenu->setSwitchStateByName("M16", G::Vars.adsPreserveSwitchM16A1);
+				preserveMenu->setSwitchStateByName("SCAR", G::Vars.adsPreserveSwitchScar);
+				preserveMenu->setSwitchStateByName("AK47", G::Vars.adsPreserveSwitchAK47);
+				preserveMenu->setSwitchStateByName("SG552", G::Vars.adsPreserveSwitchSSG552);
+				preserveMenu->setSwitchStateByName("一代连狙", G::Vars.adsPreserveSwitchHuntingRifle);
+				preserveMenu->setSwitchStateByName("二代连狙", G::Vars.adsPreserveSwitchMilitarySniper);
+				preserveMenu->setSwitchStateByName("SCOUT", G::Vars.adsPreserveSwitchScout);
+				preserveMenu->setSwitchStateByName("AWP", G::Vars.adsPreserveSwitchAWP);
+				preserveMenu->setSwitchStateByName("M60", G::Vars.adsPreserveSwitchM60);
+				preserveMenu->setSwitchStateByName("榴弹发射器", G::Vars.adsPreserveSwitchGrenadeLauncher);
+				preserveMenu->setSwitchStateByName("球棒", G::Vars.adsPreserveSwitchMeleeBat);
+				preserveMenu->setSwitchStateByName("板球棒", G::Vars.adsPreserveSwitchMeleeCricketbat);
+				preserveMenu->setSwitchStateByName("撬棍", G::Vars.adsPreserveSwitchMeleeCrowbar);
+				preserveMenu->setSwitchStateByName("吉他", G::Vars.adsPreserveSwitchMeleeGuitar);
+				preserveMenu->setSwitchStateByName("消防斧", G::Vars.adsPreserveSwitchMeleeFireaxe);
+				preserveMenu->setSwitchStateByName("平底锅", G::Vars.adsPreserveSwitchMeleePan);
+				preserveMenu->setSwitchStateByName("高尔夫球杆", G::Vars.adsPreserveSwitchMeleeGolfclub);
+				preserveMenu->setSwitchStateByName("武士刀", G::Vars.adsPreserveSwitchMeleeKatana);
+				preserveMenu->setSwitchStateByName("匕首", G::Vars.adsPreserveSwitchMeleeKnife);
+				preserveMenu->setSwitchStateByName("大砍刀", G::Vars.adsPreserveSwitchMeleeMachete);
+				preserveMenu->setSwitchStateByName("干草叉", G::Vars.adsPreserveSwitchMeleePitchfork);
+				preserveMenu->setSwitchStateByName("警盾", G::Vars.adsPreserveSwitchMeleeShield);
+				preserveMenu->setSwitchStateByName("铲子", G::Vars.adsPreserveSwitchMeleeShovel);
+				preserveMenu->setSwitchStateByName("警棍", G::Vars.adsPreserveSwitchMeleeTonfa);
+			}
+
+			auto scopeEnhancementMenu = FindMenuById("ads_scope_enhancement");
+			if (scopeEnhancementMenu) {
+				scopeEnhancementMenu->setSwitchStateByName(
+					"功能开关", G::Vars.adsScopeRenderTarget);
+				scopeEnhancementMenu->setSwitchStateByName(
+					"全局保存缩放倍率", G::Vars.adsScopeSaveZoom);
+				scopeEnhancementMenu->setSwitchStateByName(
+					"使用滚轮缩放", G::Vars.adsScopeWheelZoom);
+			}
 
 			// Sync crosshair hide submenu label
 			auto crosshairModeLabel = [](int mode) -> std::string {
@@ -501,6 +612,21 @@ void InGameMenu::InitConfigSwitches() {
 				scopeWeaponMenu->updateSubMenuItemName("ads_military_sniper", "二代连狙ADS设置 [" + scopeLabel(G::Vars.adsScopeMilitarySniper) + "]");
 				scopeWeaponMenu->updateSubMenuItemName("ads_scout", "SCOUT ADS设置 [" + scopeLabel(G::Vars.adsScopeScout) + "]");
 				scopeWeaponMenu->updateSubMenuItemName("ads_awp", "AWP ADS设置 [" + scopeLabel(G::Vars.adsScopeAWP) + "]");
+			}
+			if (auto scopeMenu = FindMenuById("ads_ssg552")) {
+				scopeMenu->setTitle("SG552 ADS设置 (" + scopeLabel(G::Vars.adsScopeSSG552) + ")");
+			}
+			if (auto scopeMenu = FindMenuById("ads_hunting_rifle")) {
+				scopeMenu->setTitle("一代连狙ADS设置 (" + scopeLabel(G::Vars.adsScopeHuntingRifle) + ")");
+			}
+			if (auto scopeMenu = FindMenuById("ads_military_sniper")) {
+				scopeMenu->setTitle("二代连狙ADS设置 (" + scopeLabel(G::Vars.adsScopeMilitarySniper) + ")");
+			}
+			if (auto scopeMenu = FindMenuById("ads_scout")) {
+				scopeMenu->setTitle("SCOUT ADS设置 (" + scopeLabel(G::Vars.adsScopeScout) + ")");
+			}
+			if (auto scopeMenu = FindMenuById("ads_awp")) {
+				scopeMenu->setTitle("AWP ADS设置 (" + scopeLabel(G::Vars.adsScopeAWP) + ")");
 			}
 		}
 	}

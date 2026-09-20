@@ -80,5 +80,4 @@ void BaseEntity::Init()
 	}
 
 	// FireBullets and TraceAttack hooks removed - no longer needed
-	// DamageShower now uses m_iHealth RecvProxy hook instead
 }

@@ -1,11 +1,38 @@
 
 #include "ModPolymorphism.h"
 #include "AddonVPKLoader.h"
+#include "MdlRuntimeBridge.h"
 #include "../../Vars.h"
 #include <string>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
+#include <utility>
 #include <spdlog/spdlog.h>
+
+namespace {
+bool IsReadableModPolyMemory(const void* pointer, size_t size) {
+	if(!pointer || size == 0) return false;
+	uintptr_t address = reinterpret_cast<uintptr_t>(pointer);
+	while(size > 0) {
+		MEMORY_BASIC_INFORMATION memory = {};
+		if(!VirtualQuery(reinterpret_cast<const void*>(address), &memory, sizeof(memory))
+				|| memory.State != MEM_COMMIT
+				|| (memory.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0
+				|| (memory.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY
+					| PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) == 0) {
+			return false;
+		}
+		const size_t remaining = memory.RegionSize
+			- (address - reinterpret_cast<uintptr_t>(memory.BaseAddress));
+		if(size <= remaining) return true;
+		if(remaining == 0 || address + remaining < address) return false;
+		address += remaining;
+		size -= remaining;
+	}
+	return true;
+}
+}
 
 int ModPolymorphism::SelectPolyByMode(int weaponId) const {
 	int poly = 0;
@@ -15,12 +42,10 @@ int ModPolymorphism::SelectPolyByMode(int weaponId) const {
 		poly = G::WeaponPoly.selectPolymorphism(weaponId);
 	}
 
-	if(m_activeNoDefaultVModel && poly == 0
-	   && G::WeaponPoly.hasPolymorphis(weaponId)
-	   && G::WeaponPoly.hasModelName(weaponId)) {
-		int maxCount = G::WeaponPoly.weaponPolymorphisCount[weaponId];
-		if(maxCount > 0) {
-			poly = G::WeaponPoly.rand_int(1, maxCount);
+	if(m_activeNoDefaultVModel && poly == 0) {
+		const auto& available = G::WeaponPoly.getAvailablePolys(weaponId);
+		if(!available.empty()) {
+			poly = available[G::WeaponPoly.rand_int(0, static_cast<int>(available.size()) - 1)];
 			if(m_activePolyMode == 2 || m_activePolyMode == 3) {
 				G::WeaponPoly.updateChapterSelection(weaponId, poly);
 			}
@@ -58,33 +83,91 @@ bool ModPolymorphism::IsNoDefaultVModel() const {
 	return m_activeNoDefaultVModel;
 }
 
-int ModPolymorphism::ReadSvPureValue() const {
-	HMODULE hEngine = GetModuleHandleA("engine.dll");
-	if (!hEngine) {
-		return 0;
+bool ModPolymorphism::TryReadSvPureValue(int& value) const {
+	static constexpr uintptr_t RetailSvPureValueRva = 0x64530C;
+	static constexpr DWORD RetailEngineTimestamp = 0x6A440ED6;
+	static constexpr DWORD RetailEngineImageSize = 0x73F000;
+
+	value = -1;
+	const HMODULE engine = GetModuleHandleA("engine.dll");
+	if(!engine) {
+		return false;
 	}
-	return *reinterpret_cast<int*>(reinterpret_cast<uintptr_t>(hEngine) + 0x64530C);
+
+	const uintptr_t engineBase = reinterpret_cast<uintptr_t>(engine);
+	const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(engineBase);
+	if(dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0
+			|| static_cast<uintptr_t>(dos->e_lfanew) > 0x1000) {
+		return false;
+	}
+	const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(
+		engineBase + static_cast<uintptr_t>(dos->e_lfanew));
+	if(nt->Signature != IMAGE_NT_SIGNATURE
+			|| nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC
+			|| nt->FileHeader.TimeDateStamp != RetailEngineTimestamp
+			|| nt->OptionalHeader.SizeOfImage != RetailEngineImageSize) {
+		return false;
+	}
+
+	if(RetailSvPureValueRva > nt->OptionalHeader.SizeOfImage - sizeof(value)) {
+		return false;
+	}
+	const uintptr_t valueAddress = engineBase + RetailSvPureValueRva;
+	MEMORY_BASIC_INFORMATION memory = {};
+	if(!VirtualQuery(reinterpret_cast<const void*>(valueAddress), &memory, sizeof(memory))
+			|| memory.State != MEM_COMMIT || memory.AllocationBase != engine
+			|| (memory.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) {
+		return false;
+	}
+	const uintptr_t memoryEnd = reinterpret_cast<uintptr_t>(memory.BaseAddress)
+		+ memory.RegionSize;
+	if(valueAddress > memoryEnd - sizeof(value)) {
+		return false;
+	}
+
+	value = *reinterpret_cast<const int*>(valueAddress);
+	if(value < 0 || value > 2) {
+		return false;
+	}
+	return true;
+}
+
+void ModPolymorphism::ResetEnableState() {
+	m_enabled = false;
+	// Also cover a prior shutdown skipped while the feature was disabled. Drop
+	// observations only after unloading so next-level loads can observe anew.
+	clearModel();
+	G::WeaponPoly.clearEntity();
+	G::WeaponPoly.clearPrecache();
+	G::WeaponPoly.clearAvailablePolys();
+	G::WeaponPoly.resetChapterRandomSelections();
+	G::WeaponPoly.ammoModelPolyMap.clear();
 }
 
 void ModPolymorphism::UpdateEnableState() {
+	m_enabled = false;
 	if (!G::Vars.enableModelPolymorphism) {
-		m_enabled = false;
 		return;
 	}
-	int svPure = ReadSvPureValue();
-	if (svPure < 0 || svPure > 2) {
-		m_enabled = true;
+	int svPure = -1;
+	if(!TryReadSvPureValue(svPure)) {
 		return;
 	}
-	if (svPure != 0) {
-		m_enabled = false;
-		return;
-	}
-	m_enabled = true;
+	m_enabled = (svPure == 0);
 }
 
 bool ModPolymorphism::IsEnabled() const {
 	return m_enabled;
+}
+
+bool ModPolymorphism::TryGetViewModelAssetId(const std::string& generatedModel,
+		std::string& assetId) const {
+	return F::AddonVPKMgr.TryGetViewModelAssetId(generatedModel, assetId);
+}
+
+bool ModPolymorphism::TryGetViewModelIdentity(const std::string& generatedModel,
+		ViewModelIdentityRecord& identity) const {
+	return F::AddonVPKMgr.TryGetViewModelIdentity(generatedModel, identity);
 }
 
 void ModPolymorphism::NextLocalWeaponPoly() {
@@ -137,25 +220,9 @@ void ModPolymorphism::NextLocalWeaponPoly() {
 	if(weaponId == -1 || !G::WeaponPoly.hasPolymorphis(weaponId)) {
 		return;
 	}
-	int maxPoly = G::WeaponPoly.weaponPolymorphisCount[weaponId];
-	if(maxPoly <= 0) {
-		return;
-	}
-	if(maxPoly == 1 && m_activeNoDefaultVModel) {
-		return;
-	}
 	int entIndex = pWeapon->entindex();
 	int currentPoly = G::WeaponPoly.containsEntity(entIndex) ? G::WeaponPoly.getPolyByEntityID(entIndex) : 0;
-
-	int nextPoly;
-	if (m_activeNoDefaultVModel) {
-		if (currentPoly < 1)
-			nextPoly = 1;
-		else
-			nextPoly = (currentPoly >= maxPoly ) ? 1 : (currentPoly + 1);
-	} else {
-		nextPoly = (currentPoly >= maxPoly) ? 0 : (currentPoly + 1);
-	}
+	const int nextPoly = G::WeaponPoly.nextAvailablePoly(weaponId, currentPoly, !m_activeNoDefaultVModel);
 	G::WeaponPoly.addEntity(entIndex, nextPoly);
 }
 
@@ -163,24 +230,69 @@ void ModPolymorphism::clear() {
 	G::WeaponPoly.clearEntity();
 	G::WeaponPoly.clearPrecache();
 	G::WeaponPoly.clearModelIndex();
+	G::WeaponPoly.clearAvailablePolys();
+	G::WeaponPoly.ammoModelPolyMap.clear();
+}
+
+bool ModPolymorphism::TryGetOwnedGeneratedModelHandle(const model_t* model,
+		const std::string& path, MDLHandle_t& handle, MDLHandle_t expectedHandle) const {
+	handle = static_cast<MDLHandle_t>(0xFFFF);
+	GeneratedMdlCandidate expected;
+	if(!I::ModelInfo || !I::MDLCache
+			|| !F::AddonVPKMgr.TryGetModelCandidate(path, expected)
+			|| !expected.anchor || expected.kind == CachedMdlKind::Unsupported
+			|| !IsReadableModPolyMemory(model, sizeof(model_t))) return false;
+	const char* modelName = I::ModelInfo->GetModelName(model);
+	if(!IsReadableModPolyMemory(modelName, sizeof(model->szName))) return false;
+	const size_t nameLength = strnlen_s(modelName, sizeof(model->szName));
+	if(nameLength == 0 || nameLength == sizeof(model->szName)) return false;
+	GeneratedMdlCandidate current;
+	if(!F::AddonVPKMgr.TryGetModelCandidate(std::string(modelName, nameLength), current)
+			|| current.path != expected.path) return false;
+
+	const MDLHandle_t currentHandle = I::ModelInfo->GetCacheHandle(model);
+	if(currentHandle == static_cast<MDLHandle_t>(0xFFFF)
+			|| (expectedHandle != static_cast<MDLHandle_t>(0xFFFF) && currentHandle != expectedHandle)) return false;
+	// GetStudioHdr may itself substitute the retail error model. Check after it
+	// resolves; neither a requested path nor a non-null model proves ownership.
+	const studiohdr_t* header = I::MDLCache->GetStudioHdr(currentHandle);
+	if(!IsReadableModPolyMemory(header, sizeof(studiohdr_t))
+			|| I::MDLCache->IsErrorModel(currentHandle)
+			|| std::memcmp(&header->id, "IDST", 4) != 0) return false;
+	const std::string headerName(header->szName,
+		strnlen_s(header->szName, sizeof(header->szName)));
+	const size_t separator = headerName.find_last_of("/\\");
+	const char* basename = headerName.c_str()
+		+ (separator == std::string::npos ? 0 : separator + 1);
+	if(_stricmp(basename, "error.mdl") == 0) return false;
+	handle = currentHandle;
+	return true;
 }
 
 void ModPolymorphism::clearModel() {
-	if (!I::ModelInfo || !U::Offsets.m_dwUnloadModel) {
-		spdlog::warn("[ModelPolymorphism::clearModel]UnLoadModel Func Not Find!");
-		return;
-	}
-	for (auto& [keyIndex, polyMap] : G::WeaponPoly.sourceModelIndexPolymorphis) {
-		for (auto& [poly, necolaIndex] : polyMap) {
-			if (poly <= 0) {
-				continue;
-			}
-			const model_t* model = I::ModelInfo->GetModel(necolaIndex);
-			if (model) {
-				I::ModelInfo->CModelLoader_UnloadModel(model);
+	if(!m_loadedGeneratedModels.empty()) {
+		const HMODULE engine = GetModuleHandleA("engine.dll");
+		MEMORY_BASIC_INFORMATION memory = {};
+		const bool canUnload = I::ModelInfo && I::MDLCache && engine && U::Offsets.m_dwUnloadModel
+			&& VirtualQuery(reinterpret_cast<const void*>(U::Offsets.m_dwUnloadModel),
+				&memory, sizeof(memory))
+			&& memory.State == MEM_COMMIT && memory.AllocationBase == engine
+			&& (memory.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0
+			&& (memory.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ
+				| PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+		if(canUnload) {
+			for(const auto& [model, loaded] : m_loadedGeneratedModels) {
+				MDLHandle_t currentHandle = static_cast<MDLHandle_t>(0xFFFF);
+				if(TryGetOwnedGeneratedModelHandle(model, loaded.path, currentHandle, loaded.handle)) {
+					I::ModelInfo->CModelLoader_UnloadModel(model);
+				}
 			}
 		}
 	}
+	m_loadedGeneratedModels.clear();
+	if(MdlRuntimeBridge::Enabled) F::MdlRuntime.ResetLevelAvailability();
+	G::WeaponPoly.clearAvailablePolys();
+	G::WeaponPoly.ammoModelPolyMap.clear();
 }
 
 void ModPolymorphism::clearWhenMisssonLost() {
@@ -212,78 +324,234 @@ void ModPolymorphism::ScanAndLoadAddonVPKs() {
 
 
 
+void ModPolymorphism::LoadModelMappingsForWeapon(int weaponID, int onlyPoly) {
+	if(onlyPoly > 0) {
+		if(!I::ModelInfo || !G::WeaponPoly.hasModelName(weaponID)
+				|| !G::WeaponPoly.isPolyAvailable(weaponID, onlyPoly)) return;
+		for(const auto& candidate : F::AddonVPKMgr.GetModelCandidates()) {
+			if(candidate.weaponId != weaponID || candidate.poly != onlyPoly) continue;
+			for(const auto& name : G::WeaponPoly.getModelNames(weaponID)) {
+				if(m_activeNoWorldModelReplace && name.find("w_") != std::string::npos
+						&& weaponID != NECOLA_LASER) continue;
+				const int sourceIndex = I::ModelInfo->GetModelIndex(name.c_str());
+				if(sourceIndex <= 0) continue;
+				const std::string generated = G::Util.convertToNecolaModelName(name.c_str(), onlyPoly);
+				const auto supplied = std::find_if(candidate.models.begin(), candidate.models.end(),
+					[&](const auto& model) { return _stricmp(model.path.c_str(), generated.c_str()) == 0; });
+				if(supplied != candidate.models.end() && !supplied->anchor) continue;
+				const int generatedIndex = supplied != candidate.models.end()
+					? I::ModelInfo->GetModelIndex(generated.c_str()) : 0;
+				G::WeaponPoly.addModelIndex(sourceIndex, onlyPoly,
+					generatedIndex > 0 ? generatedIndex : sourceIndex);
+				if(generatedIndex > 0) G::WeaponPoly.addModelIndex(generatedIndex, 0, sourceIndex);
+			}
+			break;
+		}
+		return;
+	}
+	if (!I::NetworkStringTable || !I::EngineClient || !I::FileSystem || !I::ModelInfo
+			|| !I::MDLCache) {
+		G::WeaponPoly.setAvailablePolys(weaponID, {});
+		if(weaponID == NECOLA_AMMOSPAWN) F::AddonVPKMgr.PublishAvailableAmmoModelPolys();
+		return;
+	}
+	if (!G::WeaponPoly.hasModelName(weaponID)
+			|| !G::WeaponPoly.hasCandidatePolymorphisms(weaponID)) {
+		return;
+	}
+
+	INetworkStringTable* pModelPrecache = I::NetworkStringTable->FindTable("modelprecache");
+	if (!pModelPrecache) {
+		G::WeaponPoly.setAvailablePolys(weaponID, {});
+		if(weaponID == NECOLA_AMMOSPAWN) F::AddonVPKMgr.PublishAvailableAmmoModelPolys();
+		return;
+	}
+
+	const char* gamePath = I::EngineClient->GetGameDirectory();
+	if (gamePath) {
+		std::string cachePath = std::string(gamePath) + "\\addons\\necola\\cache";
+		I::FileSystem->AddSearchPath(cachePath.c_str(), "GAME", PATH_ADD_TO_TAIL, true);
+	}
+
+	const int maxPoly = G::WeaponPoly.weaponPolymorphisCount[weaponID];
+	const auto& modelNames = G::WeaponPoly.getModelNames(weaponID);
+	const bool observerReady = MdlRuntimeBridge::Enabled
+		&& F::MdlRuntime.IsHeaderObserverReady();
+	std::vector<int> available;
+
+	struct PendingModelMapping {
+		int sourceIndex = 0;
+		int generatedIndex = 0;
+		const model_t* generatedModel = nullptr;
+		std::string generatedPath;
+		bool supplied = false;
+		bool anchor = false;
+		CachedMdlKind kind = CachedMdlKind::Unsupported;
+		bool accepted = false;
+	};
+
+	for(const auto& candidate : F::AddonVPKMgr.GetModelCandidates()) {
+		if(candidate.weaponId != weaponID || candidate.poly <= 0 || candidate.poly > maxPoly) continue;
+		const int poly = candidate.poly;
+		std::vector<PendingModelMapping> pending;
+		for(const auto& model : candidate.models) {
+			PendingModelMapping mapping;
+			mapping.generatedPath = model.path;
+			mapping.supplied = true;
+			mapping.anchor = model.anchor;
+			mapping.kind = model.kind;
+			pending.push_back(std::move(mapping));
+		}
+
+		for(const auto& name : modelNames) {
+			if(m_activeNoWorldModelReplace && name.find("w_") != std::string::npos
+					&& weaponID != NECOLA_LASER) continue;
+			const int sourceIndex = I::ModelInfo->GetModelIndex(name.c_str());
+			const std::string generated = G::Util.convertToNecolaModelName(name.c_str(), poly);
+			auto supplied = std::find_if(pending.begin(), pending.end(), [&](const auto& mapping) {
+				return _stricmp(mapping.generatedPath.c_str(), generated.c_str()) == 0;
+			});
+			if(supplied != pending.end()) {
+				supplied->sourceIndex = sourceIndex;
+			} else {
+				PendingModelMapping fallback;
+				fallback.sourceIndex = sourceIndex;
+				pending.push_back(std::move(fallback));
+			}
+		}
+
+		bool hasAnchor = false;
+		bool anchorsAccepted = true;
+		for(auto& mapping : pending) {
+			if(!mapping.supplied) continue;
+			if(I::FileSystem->FileExists(mapping.generatedPath.c_str(), "GAME")) {
+				mapping.generatedModel = I::ModelInfo->FindOrLoadModel(mapping.generatedPath.c_str());
+			}
+			MDLHandle_t handle = static_cast<MDLHandle_t>(0xFFFF);
+			if(TryGetOwnedGeneratedModelHandle(mapping.generatedModel, mapping.generatedPath, handle)) {
+				m_loadedGeneratedModels.emplace(mapping.generatedModel,
+					LoadedGeneratedModel{mapping.generatedPath, handle});
+				MDLHandle_t observedHandle = static_cast<MDLHandle_t>(0xFFFF);
+				bool valid = false;
+				const bool observed = MdlRuntimeBridge::Enabled
+					&& F::MdlRuntime.TryGetHeaderResult(
+						mapping.generatedPath, &observedHandle, &valid);
+				const bool validObservation = observed && valid && observedHandle == handle;
+				mapping.accepted = mapping.kind == CachedMdlKind::DelegatedExternal
+					? MdlRuntimeBridge::Enabled && validObservation
+					: mapping.kind == CachedMdlKind::NativeIdst && (!observerReady || validObservation);
+			}
+			if(mapping.anchor) {
+				hasAnchor = true;
+				anchorsAccepted = anchorsAccepted && mapping.accepted;
+			}
+		}
+
+		bool accepted = hasAnchor && anchorsAccepted;
+		if(accepted) {
+			for(auto& mapping : pending) {
+				if(!mapping.supplied || !mapping.accepted) continue;
+				const int registeredIndex = pModelPrecache->AddString(false, mapping.generatedPath.c_str());
+				mapping.generatedIndex = I::ModelInfo->GetModelIndex(mapping.generatedPath.c_str());
+				if(registeredIndex < 0 || mapping.generatedIndex <= 0) {
+					accepted = false;
+				}
+			}
+		}
+		for(const auto& mapping : pending) {
+			const bool useGenerated = accepted && mapping.supplied && mapping.accepted;
+			if(mapping.sourceIndex <= 0) continue;
+			G::WeaponPoly.addModelIndex(mapping.sourceIndex, poly,
+				useGenerated ? mapping.generatedIndex : mapping.sourceIndex);
+			if(useGenerated) {
+				G::WeaponPoly.addModelIndex(mapping.generatedIndex, 0, mapping.sourceIndex);
+			}
+		}
+		if(accepted) {
+			available.push_back(poly);
+		}
+	}
+	G::WeaponPoly.setAvailablePolys(weaponID, std::move(available));
+	if(weaponID == NECOLA_AMMOSPAWN) F::AddonVPKMgr.PublishAvailableAmmoModelPolys();
+}
+
 void ModPolymorphism::LoadModel() {
+	G::WeaponPoly.clearEntity();
+	G::WeaponPoly.clearPrecache();
+	G::WeaponPoly.clearModelIndex();
+	G::WeaponPoly.clearAvailablePolys();
 	bool loadPolyInfo = G::WeaponPoly.initializeFromJsonFile("necola/modPolymorphismData.json");
+	G::WeaponPoly.ammoModelPolyMap.clear();
 	if(!loadPolyInfo) {
 		spdlog::info("[ModelPolymorphis]LevelInitPreEntity->initializeFromJsonFile fail. feature disabled.");
 		G::Vars.enableModelPolymorphism = false;
 		m_enabled = false;
 	} else {
-		bool chapterMode = (m_activePolyMode == 2);
+		for (const auto& [weaponID, unusedCount] : G::WeaponPoly.weaponPolymorphisCount) {
+			(void)unusedCount;
+			LoadModelMappingsForWeapon(weaponID);
+		}
+		F::AddonVPKMgr.PublishAvailableAmmoModelPolys();
+
 		if(m_activePolyMode == 2 || m_activePolyMode == 3) {
 			G::WeaponPoly.resetChapterRandomSelections();
 			if(m_activeNoDefaultVModel) {
-				for(auto& wIt : G::WeaponPoly.weaponPolymorphisCount) {
-					int wId = wIt.first;
-					if(G::WeaponPoly.selectPolymorphismChapterMode(wId) == 0
-					   && G::WeaponPoly.hasModelName(wId)
-					   && wIt.second > 0) {
-						G::WeaponPoly.updateChapterSelection(wId, G::WeaponPoly.rand_int(1, wIt.second));
-					}
+				for(const auto& candidate : F::AddonVPKMgr.GetModelCandidates()) {
+					SelectPolyByMode(candidate.weaponId);
 				}
 			}
 		}
+	}
+}
 
-		INetworkStringTable* pModelPrecache = I::NetworkStringTable->FindTable("modelprecache");
-		if(pModelPrecache) {
-			const char* gamePath = I::EngineClient->GetGameDirectory();
-			std::string cachePath = std::string(gamePath) + "\\addons\\necola\\cache";
-			I::FileSystem->AddSearchPath(cachePath.c_str(), "GAME", PATH_ADD_TO_TAIL);
-			for(auto it = G::WeaponPoly.weaponPolymorphisCount.begin(); it != G::WeaponPoly.weaponPolymorphisCount.end(); ++it) {
-				int weaponID = it->first;
-				if(G::WeaponPoly.hasModelName(weaponID)) {
-					int chapterSelectedPoly = chapterMode ? G::WeaponPoly.selectPolymorphismChapterMode(weaponID) : 0;
-					const std::vector<std::string> modelNames = G::WeaponPoly.getModelNames(weaponID);
-					for(std::string name: modelNames) {
-						if(m_activeNoWorldModelReplace && name.find("w_") != std::string::npos && weaponID != NECOLA_LASER) {
-							continue;
-						}
-						int sourceModexIndex = I::ModelInfo->GetModelIndex(name.c_str());
-						if(sourceModexIndex > 0) {
-							for(int polyNum = 1; polyNum <= it->second ; polyNum ++) {
-								if(chapterMode && polyNum != chapterSelectedPoly) {
-									continue;
-								}
+void ModPolymorphism::CheckLocalWeaponNoDefaultOnce() {
+	if (!m_activeNoDefaultVModel || !G::Vars.enableModelPolymorphism || !m_enabled
+		|| !I::EngineClient || !I::ClientEntityList || !I::ModelInfo) {
+		return;
+	}
+	if (!I::EngineClient->IsConnected() || !I::EngineClient->IsInGame()) return;
 
-								std::string necolaModelName = G::Util.convertToNecolaModelName(name.c_str(), polyNum);
-								if(I::FileSystem && !I::FileSystem->FileExists(necolaModelName.c_str(), "GAME")) {
-									//spdlog::warn("[ModelPolymorphism] Model file not found [{}], using original model.", necolaModelName);
-									G::WeaponPoly.addModelIndex(sourceModexIndex, polyNum, sourceModexIndex);
-									continue;
-								}
-								const model_t* modelt = I::ModelInfo->FindOrLoadModel(necolaModelName.c_str());
-								if(modelt) {
-									pModelPrecache->AddString(false, necolaModelName.c_str());
-									// spdlog::info("LevelInitPreEntity I::ModelInfo->FindOrLoadModel [{}] fail.", necolaModelName);
-								} else {
-									//spdlog::warn("LevelInitPreEntity I::ModelInfo->FindOrLoadModel [{}] fail.", necolaModelName);
-								}
+	int localIndex = I::EngineClient->GetLocalPlayer();
+	C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(localIndex)->As<C_TerrorPlayer*>();
+	if (!pLocal || pLocal->deadflag()) return;
+	C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
+	if (!pWeapon) return;
+	const int entIndex = pWeapon->entindex();
 
-								int necolaModelIndex = I::ModelInfo->GetModelIndex(necolaModelName.c_str());
-								if(necolaModelIndex > 0) {
-									G::WeaponPoly.addModelIndex(sourceModexIndex, polyNum, necolaModelIndex);
-									G::WeaponPoly.addModelIndex(necolaModelIndex, 0, sourceModexIndex);
-								} else {
-									//spdlog::warn("LevelInitPreEntity I::ModelInfo->GetModelIndex [{}] fail. use default model index.", necolaModelName);
-									G::WeaponPoly.addModelIndex(sourceModexIndex, polyNum, sourceModexIndex);
-								}
-							}
-						}
-					}
-				}
-			}
+	int viewModelIndex = pWeapon->m_iViewModelIndex();
+	const model_t* viewModel = viewModelIndex > 0 ? I::ModelInfo->GetModel(viewModelIndex) : nullptr;
+	if (!viewModel) return;
+
+	const char* viewModelName = I::ModelInfo->GetModelName(viewModel);
+	if (!viewModelName) return;
+
+	// The first-person model is the authoritative model for this recovery.  An
+	// _ncl world/entity model alone is not enough: ADS and sequence lookup use
+	// the viewmodel's sequence table.
+	if (viewModelName && strstr(viewModelName, "_ncl") != nullptr) return;
+
+	ClientClass* pCC = pWeapon->GetClientClass();
+	int weaponId = pCC ? G::Util.entityClassID2WeaponID(pCC->m_ClassID) : pWeapon->GetWeaponID();
+	if (weaponId == NECOLA_WEAPON_MELEE) {
+		const model_t* model = pWeapon->GetModel();
+		if (model) {
+			weaponId = G::Util.getWeaponIDWithSubtype(I::ModelInfo->GetModelName(model));
 		}
+	}
+	if (G::WeaponPoly.hasPolymorphis(weaponId)) {
+		int poly = G::WeaponPoly.containsEntity(entIndex)
+			? G::WeaponPoly.getPolyByEntityID(entIndex) : SelectPolyByMode(weaponId);
+		if (!G::WeaponPoly.isPolyAvailable(weaponId, poly)) {
+			poly = SelectPolyByMode(weaponId);
+		}
+		G::WeaponPoly.addEntity(entIndex, poly);
 
+		// The map-init pass may have run before this weapon's source model was
+		// registered.  Retry only this weapon/poly once the source model is
+		// visible; do not call the full LoadModel path again.
+		LoadModelMappingsForWeapon(weaponId, poly);
+	} else {
+		G::WeaponPoly.addEntity(entIndex, 0);
 	}
 }
 
@@ -291,8 +559,10 @@ void ModPolymorphism::RegisterNclQcParticles() {
 		if (!G::Vars.shootingParticlesFXChange) return;
 		if (!G::Vars.enableModelPolymorphism || !m_enabled) return;
 
-		for (auto it = G::WeaponPoly.weaponPolymorphisCount.begin(); it != G::WeaponPoly.weaponPolymorphisCount.end(); ++it) {
-			int weaponID = it->first;
+		for (const auto& candidate : F::AddonVPKMgr.GetModelCandidates()) {
+			const int weaponID = candidate.weaponId;
+			const int polyNum = candidate.poly;
+			if (!G::WeaponPoly.isPolyAvailable(weaponID, polyNum)) continue;
 			if (!G::WeaponPoly.hasModelName(weaponID)) continue;
 
 			if (!G::Util.isTracerChangerSupportWeaponID(weaponID)) continue;
@@ -304,7 +574,7 @@ void ModPolymorphism::RegisterNclQcParticles() {
 				int sourceModexIndex = I::ModelInfo->GetModelIndex(name.c_str());
 				if (sourceModexIndex <= 0) continue;
 
-				for (int polyNum = 1; polyNum <= it->second; polyNum++) {
+				{
 					std::string necolaModelName = G::Util.convertToNecolaModelName(name.c_str(), polyNum);
 
 					int necolaModelIndex = I::ModelInfo->GetModelIndex(necolaModelName.c_str());
@@ -373,6 +643,7 @@ void ModPolymorphism::PrecacheSound() {
 
 
 void ModPolymorphism::PrecacheNecolaSound() {
+	if(!m_enabled) return;
 	if(!I::EngineSound) {
 		return;
 	}
@@ -421,6 +692,7 @@ void ModPolymorphism::CacheEntityPolyInVGui() {
 									int playerEntityId = weaponOwner->entindex();
 									if(G::WeaponPoly.hasPrecache(playerEntityId, weaponId)) {
 										poly = G::WeaponPoly.popPrecache(playerEntityId, weaponId);
+										if(poly != 0 && !G::WeaponPoly.isPolyAvailable(weaponId, poly)) poly = 0;
 									}
 								}
 
@@ -453,19 +725,19 @@ void ModPolymorphism::CacheEntityPolyInVGui() {
 							const char* modelName = I::ModelInfo->GetModelName(model);
 							if(modelName) {
 								// spdlog::info("[ModPoly] modelName:[{}] ", modelName);
-								if(strstr(modelName, "exploding_ammo") == 0) {
+								if(strstr(modelName, "exploding_ammo") != nullptr) {
 									if(G::WeaponPoly.hasPolymorphis(NECOLA_WEAPON_UPGRADEPACK_EXPLOSIVE_PROP)) {
 										int poly = SelectPolyByMode(NECOLA_WEAPON_UPGRADEPACK_EXPLOSIVE_PROP);
 										G::WeaponPoly.addEntity(entIndex, poly);
 									}
 								}
-								else if(strstr(modelName, "incendiary_ammo") == 0) {
+								else if(strstr(modelName, "incendiary_ammo") != nullptr) {
 									if(G::WeaponPoly.hasPolymorphis(NECOLA_WEAPON_UPGRADEPACK_INCENDIARY_PROP)) {
 										int poly = SelectPolyByMode(NECOLA_WEAPON_UPGRADEPACK_INCENDIARY_PROP);
 										G::WeaponPoly.addEntity(entIndex, poly);
 									}
 								}
-								else if(strstr(modelName, "w_laser_sights") == 0) {
+								else if(strstr(modelName, "w_laser_sights") != nullptr) {
 									// spdlog::info("[ModPoly] hasPoly:[{}]", G::WeaponPoly.hasPolymorphis(NECOLA_LASER));
 									if(G::WeaponPoly.hasPolymorphis(NECOLA_LASER)) {
 										int poly = SelectPolyByMode(NECOLA_LASER);
@@ -492,9 +764,11 @@ void ModPolymorphism::CacheEntityPolyInVGui() {
 										auto it = G::WeaponPoly.ammoModelPolyMap.find(modelPath);
 										if(it != G::WeaponPoly.ammoModelPolyMap.end() && !it->second.empty()) {
 											const auto& valid = it->second;
-											int idx = G::WeaponPoly.rand_int(0, (int)valid.size());
+											int idx = G::WeaponPoly.rand_int(m_activeNoDefaultVModel ? 1 : 0, (int)valid.size());
 											int poly = (idx == 0) ? 0 : valid[idx - 1];
 											G::WeaponPoly.addEntity(entIndex, poly);
+										} else {
+											G::WeaponPoly.addEntity(entIndex, 0);
 										}
 									}
 								}
@@ -560,6 +834,7 @@ void ModPolymorphism::CacheEntityPolyInCreated(C_BaseEntity* pEntity) {
 
 				int entIndex = pEntity->entindex();
 				ClientClass* pCC = pEntity->GetClientClass();
+				if (!pCC) return;
 				int currentWeaponId = G::Util.entityClassID2WeaponID(pCC->m_ClassID);
 				if(G::WeaponPoly.hasPolymorphis(currentWeaponId)){
 					int poly = SelectPolyByMode(currentWeaponId);
@@ -584,9 +859,11 @@ void ModPolymorphism::CacheEntityPolyInCreated(C_BaseEntity* pEntity) {
 										auto it = G::WeaponPoly.ammoModelPolyMap.find(modelPath);
 										if(it != G::WeaponPoly.ammoModelPolyMap.end() && !it->second.empty()) {
 											const auto& valid = it->second;
-											int idx = G::WeaponPoly.rand_int(0, (int)valid.size());
+											int idx = G::WeaponPoly.rand_int(m_activeNoDefaultVModel ? 1 : 0, (int)valid.size());
 											int poly = (idx == 0) ? 0 : valid[idx - 1];
 											G::WeaponPoly.addEntity(entIndex, poly);
+										} else {
+											G::WeaponPoly.addEntity(entIndex, 0);
 										}
 									}
 								}
@@ -654,7 +931,6 @@ void ModPolymorphism::CacheEntityPolyInSpawnerGiveItem(int userid, const char* i
 }
 
 void ModPolymorphism::ModifyEntityPolyPerFrame() {
-
 	for(auto it = G::WeaponPoly.entityPolymorphis.begin(); it != G::WeaponPoly.entityPolymorphis.end(); ++it) {
 		int entIndex = it->first;
 		C_BaseEntity* pEntity = I::ClientEntityList->GetClientEntity(entIndex)->As<C_BaseEntity*>();
@@ -666,20 +942,24 @@ void ModPolymorphism::ModifyEntityPolyPerFrame() {
 			C_BaseCombatWeapon* pCombatWeapon = pEntity->MyCombatWeaponPointer();
 			if(pCombatWeapon) {
 				int poly = it->second;
+				int currentWeaponId = pCC ? G::Util.entityClassID2WeaponID(pCC->m_ClassID) : -1;
+				if(currentWeaponId == NECOLA_WEAPON_MELEE && pCombatWeapon->GetModel()) {
+					currentWeaponId = G::Util.getWeaponIDWithSubtype(I::ModelInfo->GetModelName(pCombatWeapon->GetModel()));
+				}
 				if(pCombatWeapon->m_hOwner()) {
-					int currentWeaponId = G::Util.entityClassID2WeaponID(pCC->m_ClassID);
-					if(currentWeaponId != NECOLA_WEAPON_MELEE) {
+					if(pCC && pCC->m_ClassID != CTerrorMeleeWeapon) {
 						C_BaseCombatCharacter* weaponOwner = pCombatWeapon->m_hOwner()->As<C_BaseCombatCharacter*>();
 						if(weaponOwner) {
 							int playerEntityId = weaponOwner->entindex();
 							if(G::WeaponPoly.hasPrecache(playerEntityId, currentWeaponId)) {
 								poly = G::WeaponPoly.popPrecache(playerEntityId, currentWeaponId);
-								G::WeaponPoly.addEntity(entIndex, poly);
 							}
 						}
 					}
 
 				}
+				if(poly != 0 && !G::WeaponPoly.isPolyAvailable(currentWeaponId, poly)) poly = 0;
+				it->second = poly;
 				int sourceIViewModelIndex = pCombatWeapon->m_iViewModelIndex();
 				int sourceIWorldModelIndex = pCombatWeapon->m_iWorldModelIndex();
 				int sourceNModelIndex = pCombatWeapon->m_nModelIndex();
@@ -699,18 +979,19 @@ void ModPolymorphism::ModifyEntityPolyPerFrame() {
 
 		}
 		else {
+			if (!pCC) {
+				continue;
+			}
 			int poly = it->second;
 			if(poly > 0) {
-				if(pCC) {
-					int classId = pCC->m_ClassID;
-					if(classId != CWeaponSpawn
-					   && classId != CBaseUpgradeItem
-					   && classId != CWeaponAmmoSpawn
-					   && classId != CMolotovProjectile
-					   && classId != CPipeBombProjectile
-					   && classId != CVomitJarProjectile) {
-						continue;
-					}
+				int classId = pCC->m_ClassID;
+				if(classId != CWeaponSpawn
+				   && classId != CBaseUpgradeItem
+				   && classId != CWeaponAmmoSpawn
+				   && classId != CMolotovProjectile
+				   && classId != CPipeBombProjectile
+				   && classId != CVomitJarProjectile) {
+					continue;
 				}
 				int modelIndex = pEntity->m_nModelIndex();
 				if(m_activeNoWorldModelReplace && pCC->m_ClassID == CWeaponSpawn) {
@@ -728,50 +1009,99 @@ void ModPolymorphism::ModifyEntityPolyPerFrame() {
 
 }
 
-void ModPolymorphism::SyncViewModelToActiveWeapon() {
-	C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
-	if( pLocal && !pLocal->deadflag()) {
-		C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
-		if(pWeapon) {
-			C_BaseViewModel* pViewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
-			if(pViewModel) {
-				int sourceIViewModelIndex = pWeapon->m_iViewModelIndex();
-				if(pWeapon->GetWeaponID() == NECOLA_WEAPON_PISTOL){
-					sourceIViewModelIndex = pWeapon->m_nModelIndex();
-				}
-				int sourceViewModelIndex = pViewModel->m_nModelIndex();
-				if(sourceViewModelIndex == sourceIViewModelIndex) {
-					return;
-				}
-
-				// Weapon-switch race guard: during a weapon change the active weapon
-				// handle may already point at the NEW weapon while its
-				// m_iViewModelIndex / m_nModelIndex netvars are not updated yet, so
-				// sourceIViewModelIndex can still be the OLD weapon's model.  Forcing
-				// it onto the viewmodel would leave the viewmodel showing the previous
-				// weapon even though the switch succeeded.  Only write when the weapon's
-				// viewmodel model belongs to the same weapon family as the viewmodel's
-				// current model (strip _ncl variants and compare base names).  When they
-				// differ, the viewmodel is already transitioning (e.g. the server's
-				// m_nModelIndex recv applied the new weapon's base model) - skip the
-				// sync and let the next frame apply the correct variant.
-				const model_t* sourceModel = I::ModelInfo->GetModel(sourceIViewModelIndex);
-				const model_t* curViewModelModel = I::ModelInfo->GetModel(sourceViewModelIndex);
-				if (!sourceModel || !curViewModelModel) {
-					return;
-				}
-				std::string sourceBase = G::Util.stripNclSuffix(I::ModelInfo->GetModelName(sourceModel));
-				std::string curBase = G::Util.stripNclSuffix(I::ModelInfo->GetModelName(curViewModelModel));
-				if (sourceBase != curBase) {
-					return;
-				}
-
-				pViewModel->m_nModelIndex() = sourceIViewModelIndex;
-				pViewModel->SetModelInternalOffset(I::ModelInfo->GetModelName(sourceModel));
-			}
-
-		}
+bool ModPolymorphism::SyncViewModelToActiveWeapon() {
+	if (!I::EngineClient || !I::ClientEntityList || !I::ModelInfo) {
+		return false;
 	}
+
+	C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
+	if (!pLocal || pLocal->deadflag()) {
+		return false;
+	}
+	C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
+	if (!pWeapon) {
+		return false;
+	}
+	C_BaseViewModel* pViewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
+	if (!pViewModel) {
+		return false;
+	}
+	C_BaseEntity* pViewModelWeapon = pViewModel->m_hWeapon().Get();
+	if (!pViewModelWeapon || pViewModelWeapon->entindex() != pWeapon->entindex()) {
+		return false;
+	}
+
+	int weaponViewModelIndex = pWeapon->m_iViewModelIndex();
+	if (pWeapon->GetWeaponID() == NECOLA_WEAPON_PISTOL) {
+		weaponViewModelIndex = pWeapon->m_nModelIndex();
+	}
+
+	const int currentViewModelIndex = pViewModel->m_nModelIndex();
+	const model_t* indexedViewModel = I::ModelInfo->GetModel(currentViewModelIndex);
+	const model_t* internalViewModel = pViewModel->GetModel();
+	const model_t* weaponViewModel = I::ModelInfo->GetModel(weaponViewModelIndex);
+	if (!indexedViewModel || !internalViewModel || !weaponViewModel) {
+		return false;
+	}
+
+	// Recv props can arrive in separate packets.  Do not use a sequence table
+	// until the network model index, internal model pointer, active weapon model,
+	// and viewmodel weapon handle all describe the same weapon family.
+	const char* indexedName = I::ModelInfo->GetModelName(indexedViewModel);
+	const char* internalName = I::ModelInfo->GetModelName(internalViewModel);
+	const char* weaponName = I::ModelInfo->GetModelName(weaponViewModel);
+	if (!indexedName || !internalName || !weaponName) return false;
+	const std::string indexedBase = G::Util.stripNclSuffix(indexedName);
+	const std::string internalBase = G::Util.stripNclSuffix(internalName);
+	const std::string weaponBase = G::Util.stripNclSuffix(weaponName);
+	if (_stricmp(indexedBase.c_str(), internalBase.c_str()) != 0
+		|| _stricmp(indexedBase.c_str(), weaponBase.c_str()) != 0) {
+		return false;
+	}
+
+	// An unsupported/unregistered entity has no ModPoly state to apply.  It is
+	// ready for normal handling only after the same recv convergence checks.
+	if (!G::WeaponPoly.containsEntity(pWeapon->entindex())) return true;
+
+	// Match the pre-403a4dd behaviour: derive the selected poly from the model
+	// already owned by the viewmodel.  The weapon model is only a readiness
+	// signal, never the source of a cross-family write.
+	int weaponId = pWeapon->GetWeaponID();
+	if(weaponId == NECOLA_WEAPON_MELEE) weaponId = G::Util.getWeaponIDWithSubtype(weaponName);
+	int poly = G::WeaponPoly.getPolyByEntityID(pWeapon->entindex());
+	if(poly != 0 && !G::WeaponPoly.isPolyAvailable(weaponId, poly)) {
+		poly = 0;
+		G::WeaponPoly.addEntity(pWeapon->entindex(), poly);
+	}
+	const int targetIndex = G::WeaponPoly.getPolyIndexBySourceIndex(currentViewModelIndex, poly);
+	const model_t* targetModel = I::ModelInfo->GetModel(targetIndex);
+	if (!targetModel) {
+		return false;
+	}
+	const std::string targetBase = G::Util.stripNclSuffix(I::ModelInfo->GetModelName(targetModel));
+	if (_stricmp(indexedBase.c_str(), targetBase.c_str()) != 0) return false;
+
+	if (currentViewModelIndex == targetIndex) {
+		F::AdsMgr.OnViewModelModelChanged(pViewModel);
+		return true;
+	}
+
+	// The server/prediction path may restore only the replicated model index
+	// while the viewmodel's internal model pointer is already the selected ncl
+	// model.  In that common case SetModel would rebuild model-instance state,
+	// invalidate bones/material work, and then select the exact same model.
+	// Restore the client-side index only; call the engine SetModel path when the
+	// internal model itself genuinely differs from the requested variant.
+	if (internalViewModel == targetModel) {
+		pViewModel->m_nModelIndex() = targetIndex;
+		F::AdsMgr.OnViewModelModelChanged(pViewModel);
+		return true;
+	}
+
+	pViewModel->m_nModelIndex() = targetIndex;
+	pViewModel->SetModelInternalOffset(I::ModelInfo->GetModelName(targetModel));
+	F::AdsMgr.OnViewModelModelChanged(pViewModel);
+	return true;
 }
 
 void ModPolymorphism::ModifyLocalPlayerViewModel() {

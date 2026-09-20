@@ -8,11 +8,15 @@
 using namespace Hooks;
 
 
-void __stdcall EngineSound::EmitSoundSTD::Detour(
-	IRecipientFilter& filter, int iEntIndex, int iChannel, const char *pSample, float flVolume,
-	SoundLevel_t iSoundLevel, int iFlags, int iPitch, int iSpecialDSP, 
-	void* sp1, void* sp2, void* sp3, float soundtime , int speakerentity )
+void __fastcall EngineSound::EmitSoundSTD::Detour(
+	IEngineSound* ecx, void* edx,
+	IRecipientFilter& filter, int iEntIndex, int iChannel, const char* pSample,
+	float flVolume, SoundLevel_t iSoundLevel, int iFlags, int iPitch,
+	const Vector* pOrigin, const Vector* pDirection,
+	CUtlVector<Vector>* pUtlVecOrigins, bool bUpdatePositions,
+	float soundtime, int speakerentity)
 {
+	(void)edx;
 
 	
 	//spdlog::info("[SoundPolymorphism]EngineSound->pSample:[{}], weaponID:[{}]", pSample, weaponID);
@@ -48,7 +52,10 @@ void __stdcall EngineSound::EmitSoundSTD::Detour(
 									if(!polySound.empty()) {
 										// polySound.c_str()
 										//spdlog::info("[SoundPolymorphism]EngineSound->EmitSoundSTD->entIndex:[{}], source:[{}], poly:[{}]", iEntIndex, pSample, polySound);
-										return Table.Original<FN>(Index)(filter, iEntIndex, iChannel, polySound.c_str(), flVolume, iSoundLevel, iFlags, iPitch, iSpecialDSP, sp1, sp2, sp3, soundtime, speakerentity);
+										return Table.Original<FN>(Index)(ecx, filter, iEntIndex, iChannel,
+											polySound.c_str(), flVolume, iSoundLevel, iFlags, iPitch,
+											pOrigin, pDirection, pUtlVecOrigins, bUpdatePositions,
+											soundtime, speakerentity);
 										
 									}
 								}
@@ -67,14 +74,19 @@ void __stdcall EngineSound::EmitSoundSTD::Detour(
 			if(pLocal && !pLocal->deadflag()) {
 				C_BaseViewModel* pViewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
 				if(pViewModel && pViewModel->entindex() == iEntIndex) {
-					Table.Original<FN>(Index)(filter, pLocal->entindex(), iChannel, pSample, flVolume, iSoundLevel, iFlags, iPitch, iSpecialDSP, sp1, sp2, sp3, soundtime, speakerentity);
+					Table.Original<FN>(Index)(ecx, filter, pLocal->entindex(), iChannel,
+						pSample, flVolume, iSoundLevel, iFlags, iPitch,
+						pOrigin, pDirection, pUtlVecOrigins, bUpdatePositions,
+						soundtime, speakerentity);
 					// return;
 				}
 			}
 		}
 	}
 	// spdlog::info("[SoundPolymorphism]EngineSound->EmitSoundSTD->entIndex:[{}], source:[{}], iChannel:[{}] iFlags:[{}]", iEntIndex, pSample, iChannel, iFlags);
-	Table.Original<FN>(Index)(filter, iEntIndex, iChannel, pSample, flVolume, iSoundLevel, iFlags, iPitch, iSpecialDSP, sp1, sp2, sp3, soundtime, speakerentity);
+	Table.Original<FN>(Index)(ecx, filter, iEntIndex, iChannel, pSample,
+		flVolume, iSoundLevel, iFlags, iPitch, pOrigin, pDirection,
+		pUtlVecOrigins, bUpdatePositions, soundtime, speakerentity);
 
 }
 
@@ -85,5 +97,5 @@ void __stdcall EngineSound::EmitSoundSTD::Detour(
 void EngineSound::Init()
 {
 	Table.Init(I::EngineSound);
-	Table.Hook(&EmitSoundSTD::Detour, EmitSound::Index);
+	Table.Hook(&EmitSoundSTD::Detour, EmitSoundSTD::Index);
 }

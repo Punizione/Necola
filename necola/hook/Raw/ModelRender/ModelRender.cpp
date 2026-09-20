@@ -1,48 +1,39 @@
 #include "ModelRender.h"
-#include "../../Feature/ModPolymorphism/ModPolymorphism.h"
-#include <spdlog/spdlog.h>
 
+#include "../../Feature/AdsSupport/AdsScopeRenderTarget.h"
+#include "../../Feature/ViewModelAddon/ViewModelAddonEditor.h"
+#include "../../Feature/ViewModelAddon/ViewModelAddonManager.h"
 
 using namespace Hooks;
 
-
-void __fastcall ModelRender::DrawModelExecute::Detour(void* ecx, void* edx, const DrawModelState_t& state, const ModelRenderInfo_t& pInfo, matrix3x4_t* pCustomBoneToWorld)
+void __fastcall ModelRender::DrawModelExecute::Detour(
+    void* ecx, void* edx, const DrawModelState_t& state,
+    const ModelRenderInfo_t& info, matrix3x4_t* customBoneToWorld)
 {
-
-	if(G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled()) {
-		if (pInfo.pModel && pInfo.entity_index) {
-			//spdlog::info("ModelRender DrawModelExecute->ModelName [{}] ", pInfo.pModel->szName);
-			// C_BaseEntity* pEntity = I::ClientEntityList->GetClientEntity(pInfo.entity_index)->As<C_BaseEntity*>();
-			// if (pEntity && !pEntity->IsDormant()) {
-			// 	if (pEntity->GetClientClass()) {
-			// 		if (pEntity->GetClientClass()->m_ClassID == SurvivorBot || pEntity->GetClientClass()->m_ClassID == CTerrorPlayer) {
-
-			// 		}
-			// 	}
-			// }
-			// if(G::WeaponPoly.containsEntity(pInfo.entity_index)) {
-			C_BaseEntity* pEntity = I::ClientEntityList->GetClientEntity(pInfo.entity_index)->As<C_BaseEntity*>();
-			if (pEntity ) {
-				if(pEntity->IsBaseCombatWeapon()) {
-					C_BaseCombatWeapon* pCombatWeapon = pEntity->MyCombatWeaponPointer();
-					const model_t* pModel = pInfo.pModel;
-					int sourceIWorldModelIndex = pCombatWeapon->m_iWorldModelIndex();
-					spdlog::info("ModelRender DrawModelExecute->ModelName [{}] ", pModel->szName);
-
-				}
-			}
-			// }
-		}
+    // Addon draws intentionally reuse the parent ViewModel entity index. Keep
+    // them out of ADS consumer discovery now that local identity no longer
+    // relies on an ABI-sensitive IClientRenderable cross-cast.
+    const bool addonDraw = F::ViewModelAddonMgr.IsDrawingAddon();
+	// The first-person model is submitted after ViewDrawScene returns. Suppress
+	// only the exact local ViewModel captured by the active editor session.
+	// Preview draws use entity index -1 and cannot match this session identity.
+	if (!addonDraw
+			&& F::ViewModelAddonEditorMgr.ShouldHideViewModel(info.entity_index)) {
+		return;
 	}
-	
-	Table.Original<FN>(Index)(ecx, edx, state, pInfo, pCustomBoneToWorld);
+    F::AdsScopeRenderTarget::DrawOverrideHandle scopeOverrideHandle;
+    const bool scopeOverrideApplied = !addonDraw
+        && F::AdsScopeRT.BeginScopeViewModelDraw(info, scopeOverrideHandle);
+    Table.Original<FN>(Index)(ecx, edx, state, info, customBoneToWorld);
+    if (scopeOverrideApplied) {
+        F::AdsScopeRT.EndScopeViewModelDraw(scopeOverrideHandle);
+    }
+    if (!addonDraw) F::AdsScopeRT.ObserveViewModelDraw(state, info);
+    F::ViewModelAddonMgr.DrawForViewModel(state, info, customBoneToWorld);
 }
-
 
 void ModelRender::Init()
 {
-
-	// Table.Init(I::ModelRender);
-	// Table.Hook(&DrawModelExecute::Detour, DrawModelExecute::Index);
-
+    Table.Init(I::ModelRender);
+    Table.Hook(&DrawModelExecute::Detour, DrawModelExecute::Index);
 }

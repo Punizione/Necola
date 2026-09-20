@@ -20,13 +20,16 @@ namespace NecolaConfig {
 		}
 	}
 
-	inline void SaveConfig(const nlohmann::json& doc) {
+	inline bool SaveConfig(const nlohmann::json& doc) {
 		try {
 			std::filesystem::create_directories(CONFIG_DIR);
 			std::ofstream outFile(CONFIG_PATH);
-			if (outFile.is_open()) {
-				outFile << std::setw(4) << doc;
-			}
-		} catch (...) {}
+			if (!outFile.is_open()) return false;
+			outFile << std::setw(4) << doc;
+			outFile.flush();
+			return static_cast<bool>(outFile);
+		} catch (...) {
+			return false;
+		}
 	}
 }

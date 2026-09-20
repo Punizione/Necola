@@ -13,6 +13,9 @@
 typedef unsigned long HCursor;
 typedef unsigned long HFont;
 
+// vgui::CursorCode::dc_none from the retail-compatible public VGUI contract.
+inline constexpr HCursor VGUI_CURSOR_NONE = 1;
+
 enum FontDrawType_t {
 	FONT_DRAW_DEFAULT = 0,
 	FONT_DRAW_NONADDITIVE,
@@ -108,6 +111,8 @@ public:
 	virtual void					SwapBuffers(VPANEL panel) = 0;
 	virtual void					Invalidate(VPANEL panel) = 0;
 	virtual void					SetCursor(HCursor cursor) = 0;
+	// Retail VGUI_Surface031 maps true/false to dc_alwaysvisible_push/pop.
+	// Calls are reference-counted and must be balanced; this is not idempotent.
 	virtual void					SetCursorAlwaysVisible(bool state) = 0;
 	virtual bool					IsCursorVisible() = 0;
 	virtual void					ApplyChanges() = 0;

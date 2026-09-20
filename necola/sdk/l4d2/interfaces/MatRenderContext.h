@@ -1,14 +1,11 @@
 #pragma once
 
+#include "CallQueue.h"
 #include "MatSystemSurface.h"
 
-class IMatRenderContext //: public IRefCounted or something.
+class IMatRenderContext : public IRefCounted
 {
-public: //From the baseclass which I didn't bother to add.
-	virtual int				AddRef() = 0;
-	virtual int				Release() = 0;
-
-public: //IMatRenderContext itself.
+public:
 	virtual void			BeginRender() = 0;
 	virtual void			EndRender() = 0;
 	virtual void			Flush(bool flush_hardware = false) = 0;
@@ -149,7 +146,7 @@ public: //IMatRenderContext itself.
 	virtual void			BindBatch(void* vertices, IMaterial* auto_bind = NULL) = 0;
 	virtual void			DrawBatch(int first_index, int num_indices) = 0;
 	virtual void			EndBatch() = 0;
-	virtual void*			GetCallQueue() = 0;
+	virtual ICallQueue*		GetCallQueue() = 0;
 	virtual void			GetWorldSpaceCameraPosition(Vector* camera_pos) = 0;
 	virtual void			GetWorldSpaceCameraVectors(Vector* forward, Vector* right, Vector* up) = 0;
 	virtual void			SetToneMappingScaleLinear(const Vector& scale) = 0;

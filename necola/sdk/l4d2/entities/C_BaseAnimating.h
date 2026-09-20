@@ -189,7 +189,18 @@ public:
 	// Searches by both sequence label and activity name string (see SDK CStudioHdr::LookupSequence).
 	// Returns sequence index or -1. Returns -1 if signature not available.
 	inline int LookupSequence(const char* label) {
+		if (!U::Offsets.m_dwLookupSequence || !label)
+			return -1;
+
 		return reinterpret_cast<int(__thiscall*)(void*, const char*)>(U::Offsets.m_dwLookupSequence)(this, label);
+	}
+
+	inline bool SetSequenceRetail(int sequence) {
+		if (!U::Offsets.m_dwSetSequence)
+			return false;
+
+		reinterpret_cast<void(__thiscall*)(void*, int)>(U::Offsets.m_dwSetSequence)(this, sequence);
+		return true;
 	}
 
 	// mstudioseqdesc_t field offsets (consistent across Source engine versions)
@@ -219,8 +230,6 @@ public:
 		if (nameOffset == 0) return nullptr;
 		return (const char*)(entryBase + nameOffset);
 	}
-
-
 
 	// Look up the FIRST sequence whose activity name matches (deterministic).
 	// Used for caching/detection where consistent results are needed.
@@ -302,6 +311,13 @@ public:
 	}
 
 	
+};
+
+// This is the retail client's concrete viewmodel attachment entity. Its private
+// tail storage is intentionally not declared here: callers must construct it via
+// the verified retail bridge and must never use sizeof/new on this declaration.
+class C_ViewmodelAttachmentModel : public C_BaseAnimating
+{
 };
 
 class C_BaseAnimatingOverlay : public C_BaseAnimating

@@ -2,14 +2,20 @@
 
 #include "../../../sdk/SDK.h"
 #include "../../Vars.h"
-#include <regex>
-#include <cstring>
 
 
 namespace Hooks
 {
 	namespace MDLCache
 	{
+
+		namespace ReadStudioHdr
+		{
+			inline Hook::CFunction Func;
+			using FN = bool(__fastcall*)(void*, void*, MDLHandle_t, const char*, void*);
+			bool __fastcall Detour(void* pThis, void* edx, MDLHandle_t handle,
+				const char* modelPath, void* utlBuffer);
+		}
 
 		namespace GetStudioHdr
 		{

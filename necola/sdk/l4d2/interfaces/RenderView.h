@@ -97,9 +97,13 @@ public:
 	virtual bool			DoesBoxIntersectWaterVolume(const Vector& mins, const Vector& maxs, int leafWaterDataID) = 0;
 	virtual void			SetAreaState(unsigned char* chAreaBits, unsigned char* chAreaPortalBits) = 0;
 	virtual void			VGui_Paint(int mode) = 0;
-	virtual void			Push3DView(IMatRenderContext* pRenderContext, const void* view, int nFlags, ITexture* pRenderTarget, void* frustumPlanes) = 0;
-	virtual void			Push2DView(IMatRenderContext* pRenderContext, const void* view, int nFlags, ITexture* pRenderTarget, void* frustumPlanes) = 0;
-	virtual void			PopView(IMatRenderContext* pRenderContext, void* frustumPlanes) = 0;
+	// VEngineRenderView013 retail x86 order. The two Push3DView overloads
+	// precede Push2DView; no IMatRenderContext parameter is present in these
+	// virtual calls. Keep this ordering aligned with engine.dll slots 40-43.
+	virtual void			Push3DView(const void* view, int nFlags, ITexture* pRenderTarget, void* frustumPlanes, ITexture* pDepthTexture) = 0;
+	virtual void			Push3DView(const void* view, int nFlags, ITexture* pRenderTarget, void* frustumPlanes) = 0;
+	virtual void			Push2DView(const void* view, int nFlags, ITexture* pRenderTarget, void* frustumPlanes) = 0;
+	virtual void			PopView(void* frustumPlanes) = 0;
 	virtual void			SetMainView(const Vector& vecOrigin, const Vector& angles) = 0;
 	virtual void			ViewSetupVisEx(bool novis, int numorigins, const Vector origin[], unsigned int& returnFlags) = 0;
 	virtual void			OverrideViewFrustum(void* custom) = 0;
@@ -109,7 +113,6 @@ public:
 	virtual void			EndUpdateLightmaps() = 0;
 	virtual void			OLD_SetOffCenterProjectionMatrix(float fov, float zNear, float zFar, float flAspectRatio, float flBottom, float flTop, float flLeft, float flRight) = 0;
 	virtual void			OLD_SetProjectionMatrixOrtho(float left, float top, float right, float bottom, float zNear, float zFar) = 0;
-	virtual void			Push3DView(const void* pSetup, int unk1, ITexture* unk2, void* pPlane, ITexture* unk3) = 0;
 	virtual void			GetMatricesForView(const void* view, VMatrix* pWorldToView, VMatrix* pViewToProjection, VMatrix* pWorldToProjection, VMatrix* pWorldToPixels) = 0;
 
 private:

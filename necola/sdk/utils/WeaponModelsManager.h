@@ -5,6 +5,7 @@
 #include <memory>
 #include <random>
 #include <chrono>
+#include <vector>
 #include "../../libs/json.hpp"
 
 using json = nlohmann::json;
@@ -44,6 +45,9 @@ private:
 
 	UserPolymorphisPrecache userPolymorphisPrecache;
 	WeaponModelMap weaponModelMap;
+	// WEAPON_ID -> runtime-validated polymorphism numbers
+	std::unordered_map<int, std::vector<int>> availablePolysByWeapon;
+	static const std::vector<int> EmptyAvailablePolys;
 
 	// Chapter random mode: fixed poly selection per weapon for current chapter
 	// WEAPON_ID -> fixed poly number
@@ -65,7 +69,13 @@ public:
 	bool loadConfig();
 
 	//weaponID -> poly
-	bool hasPolymorphis(int weaponId);
+	bool hasCandidatePolymorphisms(int weaponId) const;
+	bool hasPolymorphis(int weaponId) const;
+	bool isPolyAvailable(int weaponId, int poly) const;
+	const std::vector<int>& getAvailablePolys(int weaponId) const;
+	void setAvailablePolys(int weaponId, std::vector<int> polys);
+	void clearAvailablePolys();
+	int nextAvailablePoly(int weaponId, int current, bool allowDefault) const;
 	int selectPolymorphism(int weaponId);
 
 	// chapter random mode support

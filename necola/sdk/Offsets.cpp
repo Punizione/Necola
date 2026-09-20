@@ -1,5 +1,18 @@
 #include "./utils/Offsets.h"
 
+namespace {
+bool IsExecutableAddressInModule(HMODULE module, DWORD address) {
+	if(!module || !address) return false;
+	MEMORY_BASIC_INFORMATION memory = {};
+	if(!VirtualQuery(reinterpret_cast<const void*>(address), &memory, sizeof(memory))
+			|| memory.State != MEM_COMMIT || memory.AllocationBase != module
+			|| (memory.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) return false;
+	const DWORD protection = memory.Protect & 0xFF;
+	return protection == PAGE_EXECUTE || protection == PAGE_EXECUTE_READ
+		|| protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
+}
+}
+
 void CUtil_Offsets::Init()
 {
 	if (const DWORD dwClientMode = U::Pattern.Find(_("client.dll"), _("89 04 B5 ? ? ? ? E8")))
@@ -34,6 +47,15 @@ void CUtil_Offsets::Init()
 	// 
 	m_dwGetStudioHdr = U::Pattern.Find(_("datacache.dll"), _("55 8B EC 83 EC 38 53 8B 5D 08 B8 FF FF 00 00 56 8B F1 66 3B D8 75 0A 5E 33 C0 5B 8B E5 5D C2 04 00 8B 4E 2C 57 0F B7"));
 
+	// Verified retail private reader at RVA 0x86E0 (2026-09-16 evidence).
+	// Resolve by signature, never by a fixed RVA; reject non-executable/foreign pages.
+	m_dwReadStudioHdr = 0;
+	const DWORD readStudioHdr = U::Pattern.Find(_("datacache.dll"), _(
+		"55 8B EC 81 EC 08 01 00 00 A1 ? ? ? ? 33 C5 89 45 FC "
+		"53 56 8B 75 10 57 8B 7D 0C"));
+	if(IsExecutableAddressInModule(GetModuleHandleA("datacache.dll"), readStudioHdr))
+		m_dwReadStudioHdr = readStudioHdr;
+
 	// 
 	m_dwGetModelName = U::Pattern.Find(_("datacache.dll"), _("55 8B EC 66 8B 45 08 BA FF FF 00 00 66 3B C2 75 09 B8 24 AB ? ? 5D C2 04 00 8B 49 2C 0F B7 C0 03 C0 8B 44 C1 08 5D C2 04 00"));
 
@@ -49,6 +71,25 @@ void CUtil_Offsets::Init()
 
 	// 4BF30
 	m_dwSetModel = U::Pattern.Find(_("client.dll"), _("55 8B EC 8B 45 08 57 8B F9 85 C0 74 27 8B"));
+	// Retail C_BaseEntity::SetModelPointer(const model_t*). Unlike SetModel, this
+	// accepts an already loaded client model without requiring a modelprecache index.
+	m_dwSetModelPointer = U::Pattern.Find(_("client.dll"), _("55 8B EC 56 57 8B 7D 08 8B F1 3B 7E 60 74 41"));
+
+	// Retail C_BaseEntity::SetLocalOrigin / SetLocalAngles. These unique
+	// signatures are calibrated against the installed x86 L4D2 client rather
+	// than SDK 2013. The functions write the verified local transform storage at
+	// +0xA0 and +0xC4 respectively, then invalidate the matching abs transform.
+	m_dwSetLocalOrigin = U::Pattern.Find(_("client.dll"), _("55 8B EC 56 57 8B 7D 08 F3 0F 10 07 8B F1 0F 2E 86 A0 00 00 00"));
+	m_dwSetLocalAngles = U::Pattern.Find(_("client.dll"), _("55 8B EC 56 57 8B 7D 08 F3 0F 10 07 8B F1 0F 2E 86 C4 00 00 00"));
+
+	// Retail x86 C_BasePlayer::CalcViewModelView(const Vector&, const Vector&).
+	// The signature covers the two-ViewModel loop, the C_BaseViewModel virtual
+	// dispatch at +0x378, and callee cleanup for the two reference arguments.
+	m_dwCalcViewModelView = U::Pattern.Find(_("client.dll"), _(
+		"55 8B EC 53 8B 5D 0C 56 57 8B F9 33 F6 8D 49 00 "
+		"56 8B CF E8 ? ? ? ? 85 C0 74 12 8B 4D 08 8B 10 "
+		"8B 92 78 03 00 00 53 51 57 8B C8 FF D2 46 83 FE 02 "
+		"7C DC 5F 5E 5B 5D C2 08 00"));
 
 	//m_dwSetParents = U::Pattern.Find(_("client.dll"), _("55 8B EC 83 EC 24 56 57 8B 7D 08 8B F1 85 FF 74"));
 
@@ -76,11 +117,6 @@ void CUtil_Offsets::Init()
 	// Current placeholder pattern (UNTESTED - needs verification in IDA/Ghidra):
 
 	m_dwMakeTracer = U::Pattern.Find(_("client.dll"), _("55 8B EC 83 EC 14 56 8B F1 8B 86 58 09 00 00 57 89 75 FC 83 F8 FF 74 36"));
-
-	// UTIL_Tracer — engine tracer dispatch (client.dll).
-	// Pattern signature intentionally left empty — to be filled after binary analysis.
-	// 1ACAC0
-	m_dwUTILTracer = U::Pattern.Find(_("client.dll"), _("55 8B EC 83 EC 60 53 0F 57 C0 F3 0F 10 0D 4C FA ? ? 33 C0 F3 0F 11 45"));
 
 	m_dwTraceAttack = U::Pattern.Find(_("client.dll"), _("55 8B EC 83 EC ? 56 8B 75 ? 57 8B F9 85 F6"));
 
@@ -218,11 +254,11 @@ void CUtil_Offsets::Init()
 
 	// 152200
 	// new in 260627
-	m_dwParticlePropCreate = U::Pattern.Find(_("client.dll"), _("55 8B EC 56 57 8B 7D 08 8B F1 8B 0D 98 A0 ? ? 57 E8 ? ? 21 00 85 C0"));
+	m_dwParticlePropCreate = U::Pattern.Find(_("client.dll"), _("55 8B EC 56 57 8B 7D 08 8B F1 8B 0D ? ? ? ? 57 E8 ? ? ? ? 85 C0"));
 
 	// 151160
 	// new in 260627: 151180
-	m_dwParticlePropStop = U::Pattern.Find(_("client.dll"), _("55 8B EC 51 8B 45 08 53 8B D9 8B 0D 98 A0 ? ? 50 E8 ? ? 21 00 8B C8"));
+	m_dwParticlePropStop = U::Pattern.Find(_("client.dll"), _("55 8B EC 51 8B 45 08 53 8B D9 8B 0D ? ? ? ? 50 E8 ? ? ? ? 8B C8"));
 
 	// m_dwFireEvent2 = U::Pattern.Find(_("client.dll"), _("55 8B EC 83 EC 5C A1 70 AC ? ? 33 C5 89 45 FC 8B 45 08 53 8B 5D 14 56"));
 
@@ -237,8 +273,8 @@ void CUtil_Offsets::Init()
 
 	// 14F8B0
 	// new in 260627: 14F8D0
-	// 55 8B EC 8B 45 08 50 ? ? 8F F5 FF 8B 4D 1C 8B 55 18 51 8B 4D 14 52 8B
-	m_dwDispatchParticleEffect3 = U::Pattern.Find(_("client.dll"), _("55 8B EC 8B 45 08 50 ? ? 8F F5 FF 8B 4D 1C 8B 55 18 51 8B 4D 14 52 8B"));
+	// 55 8B EC 8B 45 08 50 E8 ? ? ? ? 8B 4D 1C 8B 55 18 51 8B 4D 14 52 8B
+	m_dwDispatchParticleEffect3 = U::Pattern.Find(_("client.dll"), _("55 8B EC 8B 45 08 50 E8 ? ? ? ? 8B 4D 1C 8B 55 18 51 8B 4D 14 52 8B"));
 
 	// 1CC10
 	m_dwCBaseEntityFireBullets = U::Pattern.Find(_("client.dll"), _("53 8B DC 83 EC 08 83 E4 F0 83 C4 04 55 8B 6B 04 89 6C 24 04 8B EC 81 EC 58 02 00 00 A1 70 AC ? ? 33 C5 89 45 FC 56 8B"));
@@ -255,6 +291,12 @@ void CUtil_Offsets::Init()
 	// 318E0
 	// C_BaseAnimating::LookupSequence - signature placeholder (to be filled)
 	m_dwLookupSequence = U::Pattern.Find(_("client.dll"), _("55 8B EC 56 8B F1 83 BE 34 09 00 00 00 75 16 8B 46 04 8B 50 20 8D 4E 04 FF D2 85 C0 74 07 8B CE E8 0B BD FF FF 8B 86 34"));
+
+	// Retail C_ViewmodelAttachmentModel creation path. The constructor pattern
+	// includes the verified secondary-vtable and private-handle initialization;
+	// the allocator pattern includes its zero-fill contract.
+	m_dwClientEntityAllocate = U::Pattern.Find(_("client.dll"), _("55 8B EC A1 ? ? ? ? 8B 08 8B 11 8B 42 04 56 57 8B 7D 08 57 FF D0 57 8B F0 6A 00 56 E8 ? ? ? ? 83 C4 0C"));
+	m_dwViewmodelAttachmentModelConstructor = U::Pattern.Find(_("client.dll"), _("56 8B F1 E8 ? ? ? ? C7 06 ? ? ? ? C7 46 04 ? ? ? ? C7 46 08 ? ? ? ? C7 46 0C ? ? ? ? C7 86 38 06 00 00 ? ? ? ? C7 86 58 09 00 00 FF FF FF FF 8B C6 5E C3"));
 
 	// 317F0
 	m_dwFindBodygroupByName =  U::Pattern.Find(_("client.dll"), _("55 8B EC 56 8B F1 83 BE 34 09 00 00 00 75 16 8B 46 04 8B 50 20 8D 4E 04 FF D2 85 C0 74 07 8B CE E8 FB BD FF FF 8B 86 34 09 00 00"));

@@ -1,5 +1,7 @@
 #include "InputManager.h"
 
+#include <algorithm>
+
 using namespace G;
 
 unsigned long WINAPI hook(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -41,6 +43,13 @@ bool CGlobal_InputManager::WasKeyPressed(std::uint32_t vk)
 	return false;
 }
 
+int CGlobal_InputManager::ConsumeMouseWheelDelta()
+{
+	const int delta = m_mouse_wheel_delta;
+	m_mouse_wheel_delta = 0;
+	return delta;
+}
+
 void CGlobal_InputManager::AddHotkey(std::uint32_t vk, std::function<void(void)> f)
 {
 	m_hotkeys[vk] = f;
@@ -78,6 +87,13 @@ bool CGlobal_InputManager::ProcessMessage(UINT uMsg, WPARAM wParam, LPARAM lPara
 	case WM_LBUTTONUP:
 	case WM_XBUTTONUP:
 		return ProcessMouseMessage(uMsg, wParam, lParam);
+	case WM_MOUSEWHEEL:
+		m_mouse_wheel_delta = static_cast<int>(std::clamp<long long>(
+			static_cast<long long>(m_mouse_wheel_delta)
+				+ GET_WHEEL_DELTA_WPARAM(wParam),
+			-static_cast<long long>(WHEEL_DELTA) * 32,
+			static_cast<long long>(WHEEL_DELTA) * 32));
+		return true;
 	case WM_KEYDOWN:
 	case WM_KEYUP:
 	case WM_SYSKEYDOWN:

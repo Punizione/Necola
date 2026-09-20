@@ -58,6 +58,9 @@ public:
 
 	virtual void			Seek( FileHandle_t file, int pos, FileSystemSeek_t seekType ) = 0;
 	virtual unsigned int	Tell( FileHandle_t file ) = 0;
+	// Microsoft ABI reverses same-name virtual overloads within their group.
+	// Keep this declaration order: verified retail VFileSystem018 slot 6 is
+	// Size(name, path) (ret 8), slot 7 is Size(handle) (ret 4).
 	virtual unsigned int	Size( FileHandle_t file ) = 0;
 	virtual unsigned int	Size( const char *pFileName, const char *pPathID = 0 ) = 0;
 
@@ -82,7 +85,11 @@ class IFileSystem : public IAppSystem, public IBaseFileSystem
 public:
 	virtual bool			IsSteam() const = 0;
 	virtual	FilesystemMountRetval_t MountSteamContent( int nExtraAppId = -1 ) = 0;
-	virtual void			AddSearchPath( const char *pPath, const char *pathID, SearchPathAdd_t addType = PATH_ADD_TO_TAIL ) = 0;
+	// L4D2's VFileSystem018 ABI has a fourth parameter. Keep both trailing
+	// arguments mandatory so a Source SDK-style three-argument call cannot
+	// compile and corrupt the x86 stack when the engine returns with ret 0x10.
+	virtual void			AddSearchPath( const char *pPath, const char *pathID,
+		SearchPathAdd_t addType, bool bAddPackFiles ) = 0;
 	virtual bool			RemoveSearchPath( const char *pPath, const char *pathID = 0 ) = 0;
 	virtual void			RemoveAllSearchPaths( void ) = 0;
 	virtual void			RemoveSearchPaths( const char *szPathID ) = 0;

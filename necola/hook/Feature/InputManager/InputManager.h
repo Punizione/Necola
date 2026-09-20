@@ -20,6 +20,7 @@ public:
 
 	bool IsKeyDown(uint32_t vk);
 	bool WasKeyPressed(uint32_t vk);
+	int ConsumeMouseWheelDelta();
 
 	void AddHotkey(uint32_t vk, std::function<void(void)> f);
 	void RemHotkey(uint32_t vk);
@@ -35,6 +36,7 @@ private:
 	WNDPROC                                  m_old_wnd_proc;
 	m_state                                  m_key_map[256];
 	std::function<void(void)>                m_hotkeys[256];
+	int                                      m_mouse_wheel_delta = 0;
 };
 
 

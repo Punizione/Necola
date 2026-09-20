@@ -270,5 +270,28 @@ public:
 		return reinterpret_cast<bool(__thiscall*)(void*, const char*)>(U::Offsets.m_dwSetModel)(this, modelName);
 	}
 
+	inline bool SetModelPointerRetail(const model_t* model) {
+		if (!U::Offsets.m_dwSetModelPointer || !model)
+			return false;
+
+		reinterpret_cast<void(__thiscall*)(void*, const model_t*)>(U::Offsets.m_dwSetModelPointer)(this, model);
+		return true;
+	}
+
+	inline bool SetLocalOriginRetail(const Vector& origin) {
+		if (!U::Offsets.m_dwSetLocalOrigin)
+			return false;
+
+		reinterpret_cast<void(__thiscall*)(void*, const Vector&)>(U::Offsets.m_dwSetLocalOrigin)(this, origin);
+		return true;
+	}
+
+	inline bool SetLocalAnglesRetail(const Vector& angles) {
+		if (!U::Offsets.m_dwSetLocalAngles)
+			return false;
+
+		reinterpret_cast<void(__thiscall*)(void*, const Vector&)>(U::Offsets.m_dwSetLocalAngles)(this, angles);
+		return true;
+	}
 
 };

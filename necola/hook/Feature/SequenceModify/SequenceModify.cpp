@@ -1,8 +1,10 @@
 #include "SequenceModify.h"
+#include "../AdsSupport/EmptyReloadController.h"
 #include "../../Vars.h"
 #include "../AdsSupport/AdsSupport.h"
 #include "../ModPolymorphism/ModPolymorphism.h"
 #include <spdlog/spdlog.h>
+#include <sstream>
 
 namespace F {
 
@@ -15,6 +17,14 @@ namespace F {
 	static RecvProp* g_layerSequenceProp = nullptr;
 	static RecvProp* g_animationParityProp = nullptr;
 	static RecvProp* g_newSequenceParityProp = nullptr;
+
+	static bool IsPreserveRestoreHandledForCurrentSequence(int rawServerSequence) {
+		return F::SModify.preserveRestoreInThisUpdate
+			&& I::GlobalVars
+			&& F::SModify.preserveRestoreFrame == I::GlobalVars->framecount
+			&& F::SModify.preserveRestoreServerSequence == rawServerSequence
+			&& F::SModify.preserveRestoreSequence != -1;
+	}
 
 	// ADS helper: resolve server sequence to ADS-remapped sequence.
 	// Used in ADS-BLOCK sections when the server sends a new action during ADS
@@ -61,6 +71,53 @@ namespace F {
 		return -1;
 	}
 
+	// Resolve one ADS parity restart from state that belongs to the local
+	// viewmodel. Parity can arrive without m_nLayerSequence when the server
+	// delta-compresses the new action, so the last confirmed raw sequence may
+	// still describe the preceding action. In that window a fresh, weapon-bound
+	// local push/reload choice is more authoritative than the stale raw value.
+	static int ResolveLocalAdsParitySequence(C_BaseViewModel* viewModel,
+			int activeWeaponEntIdx, int localRawSequence,
+			const char* hookName, int parity) {
+		if(!viewModel) return -1;
+		C_BaseAnimating* anim = viewModel->GetBaseAnimating();
+		if(!anim) return -1;
+
+		const int rawActivity = localRawSequence >= 0
+			? anim->GetSequenceActivityOffset(localRawSequence) : -1;
+		int selectedSequence = -1;
+		const char* source = "NONE";
+
+		if(rawActivity != -1
+				&& F::SModify.locallyChosenAct == rawActivity
+				&& F::SModify.locallyChosenSeq != -1
+				&& F::SModify.locallyChosenWeaponEntIdx == activeWeaponEntIdx
+				&& !(G::Util.IsDeployActivity(rawActivity) && F::AdsMgr.IsAdsActive())) {
+			selectedSequence = F::SModify.locallyChosenSeq;
+			source = "LOCAL_MATCH";
+		} else if(activeWeaponEntIdx != -1 && I::GlobalVars
+				&& G::Util.IsReloadOrMeleeActivity(F::SModify.locallyChosenAct)
+				&& F::SModify.lastLayerPickAct != F::SModify.locallyChosenAct
+				&& F::SModify.CanReuseLocalChoice(F::SModify.locallyChosenAct,
+					activeWeaponEntIdx, I::GlobalVars->curtime)) {
+			selectedSequence = F::SModify.locallyChosenSeq;
+			source = "LOCAL_UNCONFIRMED";
+		} else if(localRawSequence >= 0) {
+			selectedSequence = AdsResolveRemappedSequence(viewModel, localRawSequence);
+			source = selectedSequence != -1 ? "LOCAL_RAW_REMAP" : "RAW_REMAP_FAILED";
+		}
+
+		if(G::Vars.adsLog) {
+			spdlog::info("[ADS] {}: PARITY-RESOLVE source={} parity={} localRawSeq={} localRawAct={} globalRawSeq={} localAct={} localSeq={} localWeaponEnt={} activeWeaponEnt={} selectedSeq={}",
+				hookName ? hookName : "UnknownParity", source, parity,
+				localRawSequence, rawActivity, F::SModify.lastRawServerLayerSeq,
+				F::SModify.locallyChosenAct, F::SModify.locallyChosenSeq,
+				F::SModify.locallyChosenWeaponEntIdx, activeWeaponEntIdx,
+				selectedSequence);
+		}
+		return selectedSequence;
+	}
+
 	// Returns true if a weapon change was detected and ADS was silently exited.
 	// Used in ADS-BLOCK sections of all RecvProxy hooks to handle server-driven weapon
 	// changes (e.g. pickups) where SendWeaponAnim might not fire.
@@ -91,24 +148,405 @@ namespace F {
 	// Used to silently exit ADS when the ADS version of a reload/push action doesn't exist.
 	
 
-	// Sync the viewmodel model to the ModPoly _ncl variant so that any sequence
-	// written to m_nLayerSequence is interpreted against the correct model.
-	// Guards: no-op when mod poly is disabled, entity has no poly, or viewmodel
-	// already has the _ncl model.
-	static void SyncViewModelForPoly(C_BaseAnimating* pVM, int weaponEntIndex) {
-		if (!G::Vars.enableModelPolymorphism || !F::Polymorphism.IsEnabled()) return;
-		if (!G::WeaponPoly.containsEntity(weaponEntIndex)) return;
-		int curIdx = pVM->m_nModelIndex();
-		if (curIdx <= 0) return;
-		const model_t* curModel = I::ModelInfo->GetModel(curIdx);
-		if (!curModel || strstr(I::ModelInfo->GetModelName(curModel), "_ncl")) return;
-		int poly = G::WeaponPoly.getPolyByEntityID(weaponEntIndex);
-		int nclIdx = G::WeaponPoly.getPolyIndexBySourceIndex(curIdx, poly);
-		if (nclIdx == curIdx) return;
-		const model_t* nclModel = I::ModelInfo->GetModel(nclIdx);
-		if (!nclModel) return;
-		pVM->m_nModelIndex() = nclIdx;
-		pVM->SetModelInternalOffset(I::ModelInfo->GetModelName(nclModel));
+	// FrameStageNotify is not the only place where the engine writes the local
+	// viewmodel model.  During a network update the model-index proxy can restore
+	// the server/base index immediately before one of the sequence proxies runs.
+	// Return false for the local viewmodel while its recv fields are inconsistent.
+	// Callers may only reuse a fresh local deploy choice that was already selected
+	// after a successful Raw-layer sync; all other model-dependent lookups remain
+	// fail-closed and pass the network value through unchanged.
+	static bool IsLocalViewModel(C_BaseViewModel* pVM) {
+		if (!pVM || !I::EngineClient || !I::ClientEntityList
+				|| !I::EngineClient->IsConnected() || !I::EngineClient->IsInGame()) {
+			return false;
+		}
+		auto* localEntity = I::ClientEntityList->GetClientEntity(
+			I::EngineClient->GetLocalPlayer());
+		C_TerrorPlayer* local = localEntity
+			? localEntity->As<C_TerrorPlayer*>() : nullptr;
+		if (!local || local->deadflag()) return false;
+		C_BaseEntity* localViewModelEntity = local->m_hViewModel().Get();
+		C_BaseViewModel* localViewModel = localViewModelEntity
+			? localViewModelEntity->As<C_BaseViewModel*>() : nullptr;
+		return localViewModel && localViewModel == pVM
+			&& localViewModel->entindex() == pVM->entindex();
+	}
+
+	static void RecordLocalRawServerLayerSequence(C_BaseViewModel* pVM,
+			int serverSequence) {
+		if (!IsLocalViewModel(pVM)) return;
+		const CBaseHandle& handle = pVM->GetRefEHandle();
+		if (!handle.IsValid()) return;
+		F::SModify.lastLocalRawServerLayerSeq = serverSequence;
+		F::SModify.lastLocalRawServerLayerViewModelEntIdx = pVM->entindex();
+		F::SModify.lastLocalRawServerLayerViewModelHandle = handle;
+	}
+
+	static int GetLocalRawServerLayerSequence(C_BaseViewModel* pVM) {
+		if (!pVM || F::SModify.lastLocalRawServerLayerSeq < 0
+				|| F::SModify.lastLocalRawServerLayerViewModelEntIdx != pVM->entindex()) {
+			return -1;
+		}
+		const CBaseHandle& handle = pVM->GetRefEHandle();
+		if (!handle.IsValid()
+				|| !F::SModify.lastLocalRawServerLayerViewModelHandle.IsValid()
+				|| handle != F::SModify.lastLocalRawServerLayerViewModelHandle) {
+			return -1;
+		}
+		return F::SModify.lastLocalRawServerLayerSeq;
+	}
+
+	static void MarkLocalAdsLayerHandled(C_BaseViewModel* viewModel) {
+		if(!viewModel || !I::GlobalVars) return;
+		const CBaseHandle& handle = viewModel->GetRefEHandle();
+		if(!handle.IsValid()) return;
+		F::SModify.adsLayerHandledFrame = I::GlobalVars->framecount;
+		F::SModify.adsLayerHandledViewModelEntIdx = viewModel->entindex();
+		F::SModify.adsLayerHandledViewModelHandle = handle;
+	}
+
+	static bool WasLocalAdsLayerHandledThisFrame(C_BaseViewModel* viewModel) {
+		if(!viewModel || !I::GlobalVars
+				|| F::SModify.adsLayerHandledFrame != I::GlobalVars->framecount
+				|| F::SModify.adsLayerHandledViewModelEntIdx != viewModel->entindex()) {
+			return false;
+		}
+		const CBaseHandle& handle = viewModel->GetRefEHandle();
+		return handle.IsValid()
+			&& F::SModify.adsLayerHandledViewModelHandle.IsValid()
+			&& handle == F::SModify.adsLayerHandledViewModelHandle;
+	}
+
+	static bool SyncLocalViewModelForPoly(C_BaseViewModel* pVM,
+			const char* caller, int preserveServerSequence,
+			bool authoritativeRestoreSequence) {
+		if (!G::Vars.enableModelPolymorphism || !F::Polymorphism.IsEnabled()) return true;
+		if (!pVM) {
+			if (G::Vars.adsLog) {
+				spdlog::info("[ADS] PreserveRestoreGate: proxy={} reason=viewmodel_missing rawServerSeq={}",
+					caller ? caller : "unknown", F::SModify.lastRawServerLayerSeq);
+			}
+			return false;
+		}
+		ClientClass* pClass = pVM->GetClientClass();
+		if (!pClass || pClass->m_ClassID != CTerrorViewModel) return true;
+
+		C_TerrorPlayer* pLocal = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
+		if (!pLocal || pLocal->deadflag()) return true;
+		C_BaseViewModel* pLocalVM = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
+		if (!pLocalVM || pLocalVM->entindex() != pVM->entindex()) return true;
+
+		C_TerrorWeapon* pWeapon = pLocal->GetActiveWeapon()->As<C_TerrorWeapon*>();
+		const bool ready = pWeapon && F::Polymorphism.SyncViewModelToActiveWeapon();
+		if (!ready) {
+			if (G::Vars.adsLog) {
+				C_BaseEntity* pViewModelWeapon = pVM->m_hWeapon().Get();
+				spdlog::info("[ADS] PreserveRestoreGate: proxy={} reason=modpoly_not_ready rawServerSeq={} viewModelEnt={} activeWeaponEnt={} viewModelWeaponEnt={} viewModelModelIndex={} activeWeaponViewModelIndex={}",
+					caller ? caller : "unknown",
+					F::SModify.lastRawServerLayerSeq,
+					pVM->entindex(),
+					pWeapon ? pWeapon->entindex() : -1,
+					pViewModelWeapon ? pViewModelWeapon->entindex() : -1,
+					pVM->m_nModelIndex(),
+					pWeapon ? pWeapon->m_iViewModelIndex() : -1);
+			}
+			F::AdsMgr.QueuePendingPreservedAdsRestore(pVM,
+				preserveServerSequence, caller,
+				authoritativeRestoreSequence);
+		}
+		return ready;
+	}
+
+	struct FreshLocalDeployChoice {
+		int sequence = -1;
+		int activity = -1;
+		int weaponEntityIndex = -1;
+	};
+
+	// SetIdealActivity/SelectWeightedSequence synchronize ModPoly before choosing
+	// and bind the result to the active weapon entity.  During the following recv
+	// packet, m_hWeapon/model fields can temporarily diverge again.  Reusing this
+	// short-lived deploy choice is safe without reading the inconsistent sequence
+	// table; selecting or validating any new sequence is not.
+	static bool GetFreshLocalDeployChoice(C_BaseViewModel* viewModel,
+			FreshLocalDeployChoice& choice) {
+		choice = FreshLocalDeployChoice{};
+		if (!IsLocalViewModel(viewModel) || !I::GlobalVars) return false;
+
+		auto* localEntity = I::ClientEntityList->GetClientEntity(
+			I::EngineClient->GetLocalPlayer());
+		C_TerrorPlayer* local = localEntity
+			? localEntity->As<C_TerrorPlayer*>() : nullptr;
+		C_BaseEntity* activeWeaponEntity = local && !local->deadflag()
+			? local->GetActiveWeapon() : nullptr;
+		C_TerrorWeapon* activeWeapon = activeWeaponEntity
+			? activeWeaponEntity->As<C_TerrorWeapon*>() : nullptr;
+		if (!activeWeapon) return false;
+
+		const int activity = F::SModify.locallyChosenAct;
+		if (!G::Util.IsDeployActivity(activity) && activity != ACT_VM_DRAW) {
+			return false;
+		}
+		const int weaponEntityIndex = activeWeapon->entindex();
+		if (!F::SModify.CanReuseLocalChoice(
+				activity, weaponEntityIndex, I::GlobalVars->curtime)) {
+			return false;
+		}
+
+		choice.sequence = F::SModify.locallyChosenSeq;
+		choice.activity = activity;
+		choice.weaponEntityIndex = weaponEntityIndex;
+		return choice.sequence >= 0;
+	}
+
+	static void SeedFreshLocalDeployChoice(const FreshLocalDeployChoice& choice,
+			int serverSequence) {
+		const bool weaponChanged = F::SModify.weaponEntIndex != -1
+			&& F::SModify.weaponEntIndex != choice.weaponEntityIndex;
+		F::SModify.weaponEntIndex = choice.weaponEntityIndex;
+		if (weaponChanged) {
+			F::SModify.weaponChangedFrame = I::GlobalVars->framecount;
+		}
+		F::SModify.lastLayerPickServerSeq = serverSequence;
+		F::SModify.lastLayerPickAct = choice.activity;
+		F::SModify.lastLayerPickSeq = choice.sequence;
+		F::SModify.layerSeqChangedInThisUpdate = true;
+		F::SModify.layerSeqChangedFrame = I::GlobalVars->framecount;
+	}
+
+	static void LogPreserveRestoreProbe(const char* proxy,
+			int serverSequence, int serverAct, bool isDeployAct) {
+		if (!G::Vars.adsLog) return;
+		spdlog::info("[ADS] PreserveRestoreProbe: proxy={} serverSeq={} serverAct={} isDeploy={}",
+			proxy ? proxy : "unknown", serverSequence, serverAct, isDeployAct);
+	}
+
+	static void ObserveModeCServerSequence(C_BaseViewModel* viewModel,
+			int serverSequence) {
+		if (!G::Vars.enableAdsSupport || !F::AdsMgr.IsModeCSession()
+				|| serverSequence < 0 || !viewModel
+				|| !I::EngineClient || !I::ClientEntityList
+				|| !I::EngineClient->IsConnected() || !I::EngineClient->IsInGame()) {
+			return;
+		}
+		ClientClass* clientClass = viewModel->GetClientClass();
+		if (!clientClass || clientClass->m_ClassID != CTerrorViewModel) return;
+		auto* localEntity = I::ClientEntityList->GetClientEntity(
+			I::EngineClient->GetLocalPlayer());
+		C_TerrorPlayer* local = localEntity
+			? localEntity->As<C_TerrorPlayer*>() : nullptr;
+		auto* localViewModelEntity = local && !local->deadflag()
+			? local->m_hViewModel().Get() : nullptr;
+		C_BaseViewModel* localViewModel = localViewModelEntity
+			? localViewModelEntity->As<C_BaseViewModel*>() : nullptr;
+		if (localViewModel != viewModel) return;
+		auto* activeEntity = local->GetActiveWeapon();
+		auto* viewModelWeaponEntity = viewModel->m_hWeapon().Get();
+		C_TerrorWeapon* active = activeEntity
+			? activeEntity->As<C_TerrorWeapon*>() : nullptr;
+		C_TerrorWeapon* viewModelWeapon = viewModelWeaponEntity
+			? viewModelWeaponEntity->As<C_TerrorWeapon*>() : nullptr;
+		if (!active || active != viewModelWeapon) return;
+		C_BaseAnimating* anim = viewModel->GetBaseAnimating();
+		const int activity = anim
+			? anim->GetSequenceActivityOffset(serverSequence) : -1;
+		if (activity != -1)
+			F::AdsMgr.ObserveModeCWeaponActivity(active, activity);
+	}
+
+	struct EmptyReloadNetworkResult {
+		bool handled = false;
+		bool layerAppliedThisFrame = false;
+		int sourceActivity = -1;
+		int selectedSequence = -1;
+		C_TerrorWeapon* weapon = nullptr;
+	};
+
+	static C_TerrorWeapon* ResolveLocalEmptyReloadWeapon(
+			C_BaseViewModel* viewModel) {
+		if (!IsLocalViewModel(viewModel) || !I::EngineClient
+				|| !I::ClientEntityList) return nullptr;
+		auto* localEntity = I::ClientEntityList->GetClientEntity(
+			I::EngineClient->GetLocalPlayer());
+		C_TerrorPlayer* local = localEntity
+			? localEntity->As<C_TerrorPlayer*>() : nullptr;
+		C_BaseEntity* activeEntity = local && !local->deadflag()
+			? local->GetActiveWeapon() : nullptr;
+		C_BaseEntity* viewModelWeaponEntity = viewModel->m_hWeapon().Get();
+		C_TerrorWeapon* active = activeEntity
+			? activeEntity->As<C_TerrorWeapon*>() : nullptr;
+		C_TerrorWeapon* viewModelWeapon = viewModelWeaponEntity
+			? viewModelWeaponEntity->As<C_TerrorWeapon*>() : nullptr;
+		return active && active == viewModelWeapon ? active : nullptr;
+	}
+
+	static EmptyReloadNetworkResult ResolveEmptyReloadNetwork(
+			C_BaseViewModel* viewModel, int rawServerSequence,
+			bool allowUnappliedParityReuse) {
+		EmptyReloadNetworkResult result;
+		if (!G::Vars.adsEmptyReload || !viewModel) return result;
+		C_TerrorWeapon* weapon = ResolveLocalEmptyReloadWeapon(viewModel);
+		C_BaseAnimating* animating = viewModel->GetBaseAnimating();
+		if (!weapon || !animating) return result;
+
+		const int rawActivity = rawServerSequence >= 0
+			? animating->GetSequenceActivityOffset(rawServerSequence) : -1;
+		F::EmptyReloadChoice choice;
+		bool resolved = rawActivity != -1
+			&& F::EmptyReloadMgr.TryResolve(
+				viewModel, weapon, rawActivity, choice);
+		if (!resolved) {
+			resolved = F::EmptyReloadMgr.TryReuseDecision(
+				viewModel, weapon, rawActivity,
+				allowUnappliedParityReuse, choice);
+		}
+		if (!resolved) return result;
+
+		result.handled = true;
+		result.layerAppliedThisFrame =
+			F::EmptyReloadMgr.WasLayerAppliedThisFrame(
+				viewModel, weapon, choice.sourceActivity);
+		result.sourceActivity = choice.sourceActivity;
+		result.selectedSequence = choice.selectedSequence;
+		result.weapon = weapon;
+		return result;
+	}
+
+	static void SeedEmptyReloadNetworkChoice(C_BaseViewModel* viewModel,
+			const EmptyReloadNetworkResult& result, int rawServerSequence) {
+		if (!viewModel || !result.handled || !result.weapon
+				|| result.selectedSequence < 0 || !I::GlobalVars) return;
+		F::SModify.RecordLocalChoice(result.selectedSequence,
+			result.sourceActivity, result.weapon->entindex(),
+			I::GlobalVars->curtime);
+		F::SModify.lastLayerPickServerSeq = rawServerSequence;
+		F::SModify.lastLayerPickAct = result.sourceActivity;
+		F::SModify.lastLayerPickSeq = result.selectedSequence;
+		F::SModify.layerSeqChangedInThisUpdate = true;
+		F::SModify.layerSeqChangedFrame = I::GlobalVars->framecount;
+	}
+
+	static const char* GetMeleeRngModelName(C_BaseAnimating* anim) {
+		if (!anim || !I::ModelInfo) return "<unavailable>";
+		const model_t* model = anim->GetModel();
+		if (!model) return "<no-model>";
+		const char* name = I::ModelInfo->GetModelName(model);
+		return name ? name : "<unnamed-model>";
+	}
+
+	// Read-only MDL inspection used only while SequenceLog is enabled.  The field
+	// offsets match mstudioseqdesc_t: label index at 0x04 and actweight at 0x14.
+	// Bounds checks keep malformed or unexpected studio headers out of the log path.
+	static std::string BuildMeleeRngCandidateList(C_BaseAnimating* anim, int activity) {
+		if (!anim || !I::ModelInfo) return "unavailable";
+		const model_t* model = anim->GetModel();
+		if (!model) return "no-model";
+		const studiohdr_t* hdr = I::ModelInfo->GetStudiomodel(model);
+		if (!hdr || hdr->numlocalseq <= 0 || hdr->numlocalseq > 4096
+				|| hdr->length <= 0 || hdr->localseqindex < 0
+				|| hdr->localseqindex >= hdr->length) {
+			return "invalid-studiohdr";
+		}
+
+		const byte* hdrBase = reinterpret_cast<const byte*>(hdr);
+		const byte* seqBase = hdrBase + hdr->localseqindex;
+		int stride = 0;
+		if (hdr->numlocalseq > 1) {
+			if (static_cast<long long>(hdr->localseqindex) + 516 > hdr->length) {
+				return "stride-bounds-unavailable";
+			}
+			stride = C_BaseAnimating::ComputeSeqdescStride(seqBase, hdr->numlocalseq);
+			if (stride <= 0) return "stride-unavailable";
+		}
+
+		std::ostringstream candidates;
+		bool found = false;
+		for (int sequence = 0; sequence < hdr->numlocalseq; ++sequence) {
+			if (anim->GetSequenceActivityOffset(sequence) != activity) continue;
+
+			const long long entryOffset = static_cast<long long>(hdr->localseqindex)
+				+ static_cast<long long>(sequence) * stride;
+			if (entryOffset < 0 || entryOffset + 0x18 > hdr->length) continue;
+			const byte* entry = hdrBase + entryOffset;
+			const int labelOffset = *reinterpret_cast<const int*>(entry + 0x04);
+			const int actweight = *reinterpret_cast<const int*>(entry + 0x14);
+
+			std::string label = "?";
+			const long long labelAbsolute = entryOffset + labelOffset;
+			if (labelOffset > 0 && labelAbsolute >= 0 && labelAbsolute < hdr->length) {
+				const char* labelStart = reinterpret_cast<const char*>(hdrBase + labelAbsolute);
+				const size_t available = static_cast<size_t>(hdr->length - labelAbsolute);
+				size_t labelLength = 0;
+				while (labelLength < available && labelLength < 96 && labelStart[labelLength] != '\0') {
+					++labelLength;
+				}
+				if (labelLength > 0 && labelLength < available) {
+					label.assign(labelStart, labelLength);
+				}
+			}
+
+			if (found) candidates << ',';
+			candidates << sequence << ':' << label << ":w" << actweight;
+			found = true;
+		}
+		return found ? candidates.str() : "none";
+	}
+
+	void SequenceModify::TraceMeleeRngDraw(C_BaseAnimating* anim, int weaponEntIdx, int weaponID,
+		int activity, int selectedSeq, const char* source, int serverSeq, int parity) {
+		if (!G::Vars.sequenceLog || !IsMeleeRandomActivity(activity)) return;
+		const float currentTime = I::GlobalVars ? I::GlobalVars->curtime : 0.0f;
+		const int frame = I::GlobalVars ? I::GlobalVars->framecount : -1;
+		const char* modelName = GetMeleeRngModelName(anim);
+		++meleeRngDrawId;
+		meleeRngLastWeaponEntIdx = weaponEntIdx;
+		meleeRngLastActivity = activity;
+		meleeRngLastSequence = selectedSeq;
+		meleeRngLastDrawTime = currentTime;
+		spdlog::info("[SeqRng] DRAW drawId={} source={} weaponEnt={} weaponID={} activity={} selectedSeq={} serverSeq={} parity={} model=\"{}\" ncl={} candidates=\"{}\" time={:.3f} frame={}",
+			meleeRngDrawId, source, weaponEntIdx, weaponID, activity, selectedSeq, serverSeq, parity,
+			modelName, strstr(modelName, "_ncl") != nullptr, BuildMeleeRngCandidateList(anim, activity), currentTime, frame);
+	}
+
+	void SequenceModify::TraceMeleeRngReuse(C_BaseAnimating* anim, int weaponEntIdx, int weaponID,
+		int activity, int selectedSeq, const char* source, int serverSeq, int parity) {
+		if (!G::Vars.sequenceLog || !IsMeleeRandomActivity(activity)) return;
+		const float currentTime = I::GlobalVars ? I::GlobalVars->curtime : 0.0f;
+		const int frame = I::GlobalVars ? I::GlobalVars->framecount : -1;
+		const bool matchesDraw = meleeRngDrawId > 0
+			&& meleeRngLastWeaponEntIdx == weaponEntIdx
+			&& meleeRngLastActivity == activity
+			&& meleeRngLastSequence == selectedSeq;
+		spdlog::info("[SeqRng] REUSE drawId={} matchesDraw={} source={} weaponEnt={} weaponID={} activity={} selectedSeq={} serverSeq={} parity={} model=\"{}\" age={:.3f} time={:.3f} frame={}",
+			meleeRngDrawId, matchesDraw, source, weaponEntIdx, weaponID, activity, selectedSeq, serverSeq, parity,
+			GetMeleeRngModelName(anim), currentTime - meleeRngLastDrawTime, currentTime, frame);
+	}
+
+	void SequenceModify::TraceMeleeRngDebounce(C_BaseAnimating* anim, int weaponEntIdx, int weaponID,
+		int activity, int incomingSeq, int cachedSeq, const char* source) {
+		if (!G::Vars.sequenceLog || !IsMeleeRandomActivity(activity)) return;
+		if (meleeRngLastDebounceDrawId == meleeRngDrawId
+				&& meleeRngLastDebounceIncomingSeq == incomingSeq
+				&& meleeRngLastDebounceCachedSeq == cachedSeq
+				&& meleeRngLastDebounceSource && source
+				&& strcmp(meleeRngLastDebounceSource, source) == 0) {
+			return;
+		}
+		meleeRngLastDebounceDrawId = meleeRngDrawId;
+		meleeRngLastDebounceIncomingSeq = incomingSeq;
+		meleeRngLastDebounceCachedSeq = cachedSeq;
+		meleeRngLastDebounceSource = source;
+		const float currentTime = I::GlobalVars ? I::GlobalVars->curtime : 0.0f;
+		const int frame = I::GlobalVars ? I::GlobalVars->framecount : -1;
+		const bool matchesDraw = meleeRngDrawId > 0
+			&& meleeRngLastWeaponEntIdx == weaponEntIdx
+			&& meleeRngLastActivity == activity
+			&& meleeRngLastSequence == cachedSeq;
+		const char* modelName = GetMeleeRngModelName(anim);
+		spdlog::info("[SeqRng] DEBOUNCE drawId={} matchesDraw={} source={} weaponEnt={} weaponID={} activity={} incomingSeq={} cachedSeq={} changed={} model=\"{}\" ncl={} candidates=\"{}\" age={:.3f} time={:.3f} frame={}",
+			meleeRngDrawId, matchesDraw, source, weaponEntIdx, weaponID, activity, incomingSeq, cachedSeq,
+			incomingSeq != cachedSeq, modelName, strstr(modelName, "_ncl") != nullptr,
+			BuildMeleeRngCandidateList(anim, activity), currentTime - meleeRngLastDrawTime, currentTime, frame);
 	}
 
 	// SequenceModify::RecordLocalChoice —————————————————————————————————————
@@ -120,10 +558,12 @@ namespace F {
 	// No-op when the same act was recorded within kDebounceWindow seconds
 	// (suppresses duplicate calls within a single action burst).
 	void SequenceModify::RecordLocalChoice(int seq, int act, int weaponEntIdx, float currentTime) {
-		if (locallyChosenAct == act && locallyChosenSeq != -1
+		if (locallyChosenWeaponEntIdx == weaponEntIdx
+				&& locallyChosenAct == act && locallyChosenSeq != -1
 				&& (currentTime - lastPickTime) < kDebounceWindow) {
 			return;
 		}
+		ResetAdsParityCoordination();
 		locallyChosenSeq         = seq;
 		locallyChosenAct         = act;
 		locallyChosenWeaponEntIdx = weaponEntIdx;
@@ -134,6 +574,27 @@ namespace F {
 		lastLayerPickSeq         = -1;
 		lastProcessedAnimParity  = -1;
 		animParityChosenSeq      = -1;
+	}
+
+	void SequenceModify::ResetAdsParityCoordination() {
+		adsLayerHandledFrame = -1;
+		adsLayerHandledViewModelEntIdx = -1;
+		adsLayerHandledViewModelHandle.Term();
+	}
+
+	void SequenceModify::InvalidateModelCaches() {
+		locallyChosenSeq = -1;
+		locallyChosenAct = -1;
+		locallyChosenWeaponEntIdx = -1;
+		locallyApplied = false;
+		lastProcessedAnimParity = -1;
+		animParityChosenSeq = -1;
+		lastLayerPickServerSeq = -1;
+		lastLayerPickAct = -1;
+		lastLayerPickSeq = -1;
+		// lastRawServerLayerSeq intentionally survives a poly-only model change.
+		// The server sends official-model sequence indices, and every supported
+		// client base/_ncl model preserves that official sequence prefix verbatim.
 	}
 
 	// When AdsResolveRemappedSequence fails in ADS/MIXED-BLOCK, check the server activity.
@@ -155,6 +616,13 @@ namespace F {
 			// In ADS state: AdsResolveRemappedSequence already tried MIXED → non-MIXED ADS
 			// fallback. Failure here means no ADS version exists at all. Exit ADS (and MIXED).
 			if (F::AdsMgr.IsAdsActive()) {
+				if (F::AdsMgr.IsModeBAsset() && F::AdsMgr.IsMixedActive()) {
+					// Mode B asset: drop to MIXED0 instead of exiting everything —
+					// MIXED persists, bodygroup keeps its MIXED value.
+					if (G::Vars.adsLog) spdlog::info("[ADS] {}: no remap for reload/melee act={}, mode B downgrade to MIXED0 (keep MIXED)", hookName, serverAct);
+					F::AdsMgr.SilentExitAdsKeepMixed();
+					return true;
+				}
 				if (G::Vars.adsLog) spdlog::info("[ADS] {}: no remap for reload/melee act={}, SilentExitADS", hookName, serverAct);
 				F::AdsMgr.SilentExitADS();
 				return true;
@@ -222,11 +690,58 @@ namespace F {
 
 	void HookedLayerSequence(const CRecvProxyData* pData, void* pStruct, void* pOut) {
 		int serverSequence = pData->m_Value.m_Int;
+		C_BaseViewModel* proxyViewModel =
+			reinterpret_cast<C_BaseViewModel*>(pStruct);
 
 		// Track the raw server value BEFORE any local modification.  Used as
 		// a fallback by HookedAnimationParity when delta compression prevents
 		// HLS from firing on a weapon change (see lastRawServerLayerSeq doc).
 		F::SModify.lastRawServerLayerSeq = serverSequence;
+		RecordLocalRawServerLayerSequence(proxyViewModel, serverSequence);
+		if (!SyncLocalViewModelForPoly(
+				proxyViewModel, "HookedLayerSequence",
+				serverSequence, true)) {
+			FreshLocalDeployChoice choice{};
+			if (GetFreshLocalDeployChoice(proxyViewModel, choice)) {
+				SeedFreshLocalDeployChoice(choice, serverSequence);
+				CRecvProxyData modifiedData = *pData;
+				modifiedData.m_Value.m_Int = choice.sequence;
+				if (G::Vars.sequenceLog) {
+					spdlog::info("[SeqMod] HookedLayerSequence: MODEL-PENDING-LOCAL serverSeq={} localAct={} -> localSeq={} weaponEnt={}",
+						serverSequence, choice.activity, choice.sequence,
+						choice.weaponEntityIndex);
+				}
+				if (g_origLayerSequenceProxy) {
+					g_origLayerSequenceProxy(&modifiedData, pStruct, pOut);
+				} else {
+					*(int*)pOut = choice.sequence;
+				}
+				return;
+			}
+			F::SModify.InvalidateModelCaches();
+			if (g_origLayerSequenceProxy) g_origLayerSequenceProxy(pData, pStruct, pOut);
+			else *(int*)pOut = serverSequence;
+			return;
+		}
+		ObserveModeCServerSequence(
+			proxyViewModel, serverSequence);
+
+		const EmptyReloadNetworkResult emptyReload =
+			ResolveEmptyReloadNetwork(proxyViewModel, serverSequence, false);
+		if (emptyReload.handled) {
+			CRecvProxyData modifiedData = *pData;
+			modifiedData.m_Value.m_Int = emptyReload.selectedSequence;
+			SeedEmptyReloadNetworkChoice(
+				proxyViewModel, emptyReload, serverSequence);
+			F::EmptyReloadMgr.MarkLayerApplied(proxyViewModel,
+				emptyReload.weapon, emptyReload.sourceActivity);
+			if (g_origLayerSequenceProxy) {
+				g_origLayerSequenceProxy(&modifiedData, pStruct, pOut);
+			} else {
+				*(int*)pOut = emptyReload.selectedSequence;
+			}
+			return;
+		}
 
 		// Preserve ADS on weapon switch: when a deploy/draw activity arrives and ADS is
 		// not active (or the weapon just changed), restore the stored ADS state for the
@@ -237,6 +752,8 @@ namespace F {
 				C_BaseAnimating* pAnimDeploy = pVMDeploy->GetBaseAnimating();
 				int deployAct = pAnimDeploy ? pAnimDeploy->GetSequenceActivityOffset(serverSequence) : -1;
 				bool isDeployAct = (G::Util.IsDeployActivity(deployAct) || deployAct == ACT_VM_DRAW);
+				LogPreserveRestoreProbe("HookedLayerSequence",
+					serverSequence, deployAct, isDeployAct);
 				if (isDeployAct && F::AdsMgr.NeedsRemapping()) {
 					// ADS still active: if the weapon changed, exit ADS first so the new
 					// weapon's preserved state can be restored below.
@@ -246,7 +763,7 @@ namespace F {
 					}
 				}
 				if (isDeployAct) {
-					int restoreSeq = F::AdsMgr.TryRestorePreservedAdsOnDeploy(pVMDeploy, deployAct);
+					int restoreSeq = F::AdsMgr.TryRestorePreservedAdsOnDeploy(pVMDeploy, serverSequence, deployAct);
 					if (restoreSeq != -1) {
 						if (G::Vars.adsLog) spdlog::info("[ADS] HookedLayerSequence: preserve-restore applied seq={} act={}", restoreSeq, deployAct);
 						CRecvProxyData modifiedData = *pData;
@@ -260,6 +777,20 @@ namespace F {
 					}
 				}
 			}
+		}
+
+		// The preserve path may have already handled this deploy in an earlier
+		// invocation of this proxy during the same packet.  Re-apply the selected
+		// sequence and bypass generic ADS cleanup instead of exiting the restored ADS.
+		if (IsPreserveRestoreHandledForCurrentSequence(serverSequence)) {
+			CRecvProxyData modifiedData = *pData;
+			modifiedData.m_Value.m_Int = F::SModify.preserveRestoreSequence;
+			if (g_origLayerSequenceProxy) {
+				g_origLayerSequenceProxy(&modifiedData, pStruct, pOut);
+			} else {
+				*(int*)pOut = F::SModify.preserveRestoreSequence;
+			}
+			return;
 		}
 
 		if (G::Vars.sequenceLog) {
@@ -299,6 +830,8 @@ namespace F {
 					if (pVMAds && pVMAds->GetClientClass()->m_ClassID == CTerrorViewModel) {
 						C_BaseViewModel* pLocalVMAds = pLocalAds->m_hViewModel()->As<C_BaseViewModel*>();
 						if (pLocalVMAds && pLocalVMAds->entindex() == pVMAds->entindex()) {
+							C_TerrorWeapon* pActiveWeaponAds = pLocalAds->GetActiveWeapon()->As<C_TerrorWeapon*>();
+							int activeWeaponEntIdx = pActiveWeaponAds ? pActiveWeaponAds->entindex() : -1;
 							// ADS-BLOCK LOCAL-REUSE: if SetIdealActivity/SendWeaponAnim/SWS already
 							// pre-chose an ADS sequence for the same activity, reuse it to avoid
 							// restarting the animation from frame 0 with a different random variant.
@@ -310,9 +843,10 @@ namespace F {
 								if (pAnim) {
 									int serverAct = pAnim->GetSequenceActivityOffset(serverSequence);
 									if (serverAct != -1
-											&& F::SModify.locallyChosenAct == serverAct
-											&& F::SModify.locallyChosenSeq != -1
-											&& !(G::Util.IsDeployActivity(serverAct) && F::AdsMgr.IsAdsActive())) {
+										&& F::SModify.locallyChosenAct == serverAct
+										&& F::SModify.locallyChosenSeq != -1
+										&& F::SModify.locallyChosenWeaponEntIdx == activeWeaponEntIdx
+										&& !(G::Util.IsDeployActivity(serverAct) && F::AdsMgr.IsAdsActive())) {
 										adsSeq = F::SModify.locallyChosenSeq;
 										if (G::Vars.adsLog) spdlog::info("[ADS] HookedLayerSequence: LOCAL-REUSE serverSeq={} act={} -> localSeq={}",
 											serverSequence, serverAct, adsSeq);
@@ -333,6 +867,15 @@ namespace F {
 								} else {
 									*(int*)pOut = adsSeq;
 								}
+								C_BaseAnimating* confirmedAnim = pLocalVMAds->GetBaseAnimating();
+								F::SModify.lastLayerPickServerSeq = serverSequence;
+								F::SModify.lastLayerPickAct = confirmedAnim
+									? confirmedAnim->GetSequenceActivityOffset(serverSequence) : -1;
+								F::SModify.lastLayerPickSeq = adsSeq;
+								F::SModify.layerSeqChangedInThisUpdate = true;
+								F::SModify.layerSeqChangedFrame = I::GlobalVars
+									? I::GlobalVars->framecount : -1;
+								MarkLocalAdsLayerHandled(pLocalVMAds);
 								return;
 							} else {
 								// ADS remap failed: if it's a reload/melee action, exit ADS
@@ -420,18 +963,6 @@ namespace F {
 							// later in PostDataUpdate).  Without the sync, GetSequenceActivityOffset
 							// runs on the stale model — misidentifying a deploy sequence (e.g.
 							// ACT_VM_DRAW=181 on katana) as IDLE (183) on the previous weapon model.
-							{
-								if(G::Vars.enableModelPolymorphism && F::Polymorphism.IsEnabled()) {
-									// Use the shared, race-guarded sync (same weapon-family
-									// consistency check as the per-frame path).  During the
-									// weapon-change frame the active weapon's
-									// m_iViewModelIndex / m_nModelIndex may still hold the OLD
-									// weapon's model; forcing it here would leave the viewmodel
-									// showing the previous weapon.  Skip in that case and let the
-									// next frame apply the correct _ncl variant.
-									F::Polymorphism.SyncViewModelToActiveWeapon();
-								}
-							}
 							int switchAct = pAnimSwitch->GetSequenceActivityOffset(serverSequence);
 
 							// WEAPON-CHANGE-STALE guard: if SetIdealActivity already ran for
@@ -610,6 +1141,8 @@ namespace F {
 									F::SModify.lastLayerPickServerSeq = serverSequence;
 									F::SModify.lastLayerPickAct = act;
 									F::SModify.lastLayerPickSeq = newSeq;
+									F::SModify.TraceMeleeRngReuse(pAnim, currentEntIndex, currentWeaponID,
+										act, newSeq, "HLS_LOCAL", serverSequence);
 									if (act != ACT_VM_IDLE && G::Vars.sequenceLog) {
 										spdlog::info("[SeqMod] HookedLayerSequence: LOCAL-REUSE serverSeq={} act={} -> reuseSeq={} weaponID={} (calling orig proxy)", serverSequence, act, newSeq, currentWeaponID);
 									}
@@ -641,6 +1174,8 @@ namespace F {
 										F::SModify.lastLayerPickServerSeq = serverSequence;
 										F::SModify.lastLayerPickAct       = act;
 										F::SModify.lastLayerPickSeq       = newSeq;
+										F::SModify.TraceMeleeRngReuse(pAnim, currentEntIndex, currentWeaponID,
+											act, newSeq, "HLS_STALE", serverSequence);
 										if (act != ACT_VM_IDLE && G::Vars.sequenceLog) {
 											spdlog::info("[SeqMod] HookedLayerSequence: STALE-SKIP serverSeq={} staleAct={} localAct={} -> preserveSeq={} weaponID={}", serverSequence, act, F::SModify.locallyChosenAct, newSeq, currentWeaponID);
 										}
@@ -652,17 +1187,20 @@ namespace F {
 									// same server sequence value.  Reuse the sequence we already
 									// picked for this server sequence to avoid flickering.
 									newSeq = F::SModify.lastLayerPickSeq;
+									F::SModify.TraceMeleeRngReuse(pAnim, currentEntIndex, currentWeaponID,
+										act, newSeq, "HLS_CACHE", serverSequence);
 									if (act != ACT_VM_IDLE && G::Vars.sequenceLog) {
 										spdlog::info("[SeqMod] HookedLayerSequence: CACHED serverSeq={} act={} -> cachedSeq={} weaponID={} (calling orig proxy)", serverSequence, act, newSeq, currentWeaponID);
 									}
 								} else {
 									// Ensure viewmodel has _ncl model before selecting from its sequence pool.
-									SyncViewModelForPoly(reinterpret_cast<C_BaseAnimating*>(pStruct), currentEntIndex);
 									newSeq = pAnim->SelectRandomSequence(act);
 									// Cache this pick for subsequent calls with the same server sequence.
 									F::SModify.lastLayerPickServerSeq = serverSequence;
 									F::SModify.lastLayerPickAct = act;
 									F::SModify.lastLayerPickSeq = newSeq;
+									F::SModify.TraceMeleeRngDraw(pAnim, currentEntIndex, currentWeaponID,
+										act, newSeq, "HLS_UNIFORM_SELECT", serverSequence);
 									if (act != ACT_VM_IDLE && G::Vars.sequenceLog) {
 										spdlog::info("[SeqMod] HookedLayerSequence: FRESH-PICK serverSeq={} act={} -> freshSeq={} weaponID={} (calling orig proxy)", serverSequence, act, newSeq, currentWeaponID);
 									}
@@ -677,7 +1215,6 @@ namespace F {
 									// Without this, the engine interprets the _ncl-picked sequence
 									// on the original (server-reset) model where it may map to a
 									// different activity — causing wrong animation for 1 frame.
-									SyncViewModelForPoly(reinterpret_cast<C_BaseAnimating*>(pStruct), currentEntIndex);
 									CRecvProxyData modifiedData = *pData;
 									modifiedData.m_Value.m_Int = newSeq;
 									if (g_origLayerSequenceProxy) {
@@ -725,6 +1262,59 @@ namespace F {
 	// m_nLayerSequence before the engine's PostDataUpdate restarts the animation layer.
 	void HookedAnimationParity(const CRecvProxyData* pData, void* pStruct, void* pOut) {
 		int newParity = pData->m_Value.m_Int;
+		C_BaseViewModel* proxyViewModel =
+			reinterpret_cast<C_BaseViewModel*>(pStruct);
+		const int preserveServerSequence =
+			GetLocalRawServerLayerSequence(proxyViewModel);
+		if (!SyncLocalViewModelForPoly(
+				proxyViewModel, "HookedAnimationParity",
+				preserveServerSequence, false)) {
+			FreshLocalDeployChoice choice{};
+			if (GetFreshLocalDeployChoice(proxyViewModel, choice)) {
+				SeedFreshLocalDeployChoice(choice, preserveServerSequence);
+				proxyViewModel->m_nLayerSequence() = choice.sequence;
+				F::SModify.lastProcessedAnimParity = newParity;
+				F::SModify.animParityChosenSeq = choice.sequence;
+				if (G::Vars.sequenceLog) {
+					spdlog::info("[SeqMod] HookedAnimationParity: MODEL-PENDING-LOCAL parity={} localAct={} -> localSeq={} weaponEnt={}",
+						newParity, choice.activity, choice.sequence,
+						choice.weaponEntityIndex);
+				}
+				if (g_origAnimationParityProxy) {
+					g_origAnimationParityProxy(pData, pStruct, pOut);
+				} else {
+					*(int*)pOut = newParity;
+				}
+				return;
+			}
+			F::SModify.InvalidateModelCaches();
+			if (g_origAnimationParityProxy) g_origAnimationParityProxy(pData, pStruct, pOut);
+			else *(int*)pOut = newParity;
+			return;
+		}
+		ObserveModeCServerSequence(
+			proxyViewModel,
+			preserveServerSequence);
+
+		const EmptyReloadNetworkResult emptyReload =
+			ResolveEmptyReloadNetwork(
+				proxyViewModel, preserveServerSequence, true);
+		if (emptyReload.handled) {
+			if (!emptyReload.layerAppliedThisFrame) {
+				proxyViewModel->m_nLayerSequence() =
+					emptyReload.selectedSequence;
+				SeedEmptyReloadNetworkChoice(proxyViewModel,
+					emptyReload, preserveServerSequence);
+				F::EmptyReloadMgr.MarkLayerApplied(proxyViewModel,
+					emptyReload.weapon, emptyReload.sourceActivity);
+			}
+			if (g_origAnimationParityProxy) {
+				g_origAnimationParityProxy(pData, pStruct, pOut);
+			} else {
+				*(int*)pOut = newParity;
+			}
+			return;
+		}
 
 		// Preserve ADS on weapon switch (parity path): fires even when m_nLayerSequence
 		// is delta-compressed (same sequence index across weapon models).  When a
@@ -732,10 +1322,12 @@ namespace F {
 		// changed), restore the stored ADS state and write its ADS draw sequence.
 		if (G::Vars.enableAdsSupport) {
 			C_BaseViewModel* pVMDeploy = reinterpret_cast<C_BaseViewModel*>(pStruct);
-			if (pVMDeploy && pVMDeploy->GetClientClass()->m_ClassID == CTerrorViewModel && F::SModify.lastRawServerLayerSeq >= 0) {
+			if (pVMDeploy && pVMDeploy->GetClientClass()->m_ClassID == CTerrorViewModel && preserveServerSequence >= 0) {
 				C_BaseAnimating* pAnimDeploy = pVMDeploy->GetBaseAnimating();
-				int deployAct = pAnimDeploy ? pAnimDeploy->GetSequenceActivityOffset(F::SModify.lastRawServerLayerSeq) : -1;
+				int deployAct = pAnimDeploy ? pAnimDeploy->GetSequenceActivityOffset(preserveServerSequence) : -1;
 				bool isDeployAct = (G::Util.IsDeployActivity(deployAct) || deployAct == ACT_VM_DRAW);
+				LogPreserveRestoreProbe("HookedAnimationParity",
+					preserveServerSequence, deployAct, isDeployAct);
 				if (isDeployAct && F::AdsMgr.NeedsRemapping()) {
 					C_TerrorPlayer* pLocalDeploy = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
 					if (pLocalDeploy && !pLocalDeploy->deadflag()) {
@@ -743,7 +1335,7 @@ namespace F {
 					}
 				}
 				if (isDeployAct) {
-					int restoreSeq = F::AdsMgr.TryRestorePreservedAdsOnDeploy(pVMDeploy, deployAct);
+					int restoreSeq = F::AdsMgr.TryRestorePreservedAdsOnDeploy(pVMDeploy, preserveServerSequence, deployAct);
 					if (restoreSeq != -1) {
 						if (G::Vars.adsLog) spdlog::info("[ADS] HookedAnimationParity: preserve-restore applied seq={} act={}", restoreSeq, deployAct);
 						pVMDeploy->m_nLayerSequence() = restoreSeq;
@@ -754,6 +1346,15 @@ namespace F {
 					}
 				}
 			}
+		}
+
+		if (IsPreserveRestoreHandledForCurrentSequence(preserveServerSequence)) {
+			C_BaseViewModel* pVMRestored = reinterpret_cast<C_BaseViewModel*>(pStruct);
+			pVMRestored->m_nLayerSequence() = F::SModify.preserveRestoreSequence;
+			if (g_origAnimationParityProxy) {
+				g_origAnimationParityProxy(pData, pStruct, pOut);
+			}
+			return;
 		}
 
 		// ADS/MIXED protection: when ADS or MIXED is active, pass through parity signal (engine needs it
@@ -769,36 +1370,41 @@ namespace F {
 					if (pVMAds && pVMAds->GetClientClass()->m_ClassID == CTerrorViewModel) {
 						C_BaseViewModel* pLocalVMAds = pLocalAds->m_hViewModel()->As<C_BaseViewModel*>();
 						if (pLocalVMAds && pLocalVMAds->entindex() == pVMAds->entindex()) {
+							C_TerrorWeapon* pActiveWeaponAds = pLocalAds->GetActiveWeapon()->As<C_TerrorWeapon*>();
+							int activeWeaponEntIdx = pActiveWeaponAds ? pActiveWeaponAds->entindex() : -1;
 							if (G::Vars.adsLog) spdlog::info("[ADS] HookedAnimationParity: ADS-BLOCK parity={}", newParity);
+							const bool layerHandledThisFrame =
+								WasLocalAdsLayerHandledThisFrame(pLocalVMAds);
+							if(layerHandledThisFrame) {
+								F::SModify.lastProcessedAnimParity = newParity;
+								F::SModify.animParityChosenSeq = pLocalVMAds->m_nLayerSequence();
+								if(G::Vars.adsLog) spdlog::info("[ADS] HookedAnimationParity: ADS-SKIP-LAYER-HANDLED parity={} seq={}",
+									newParity, F::SModify.animParityChosenSeq);
+								if(g_origAnimationParityProxy) {
+									g_origAnimationParityProxy(pData, pStruct, pOut);
+								}
+								return;
+							}
 							// Write ADS-remapped layer sequence before passing through parity.
 							// Parity change signals the engine to restart the animation layer —
 							// we must ensure m_nLayerSequence holds the ADS version (not a
 							// residual sequence from a previous action).
 							// LOCAL-REUSE: prefer the pre-chosen local sequence over a fresh
 							// random pick to avoid restarting with a different variant.
-							int adsSeq = -1;
-							{
-								C_BaseAnimating* pAnim = pLocalVMAds->GetBaseAnimating();
-								if (pAnim && F::SModify.lastRawServerLayerSeq >= 0) {
-									int serverAct = pAnim->GetSequenceActivityOffset(F::SModify.lastRawServerLayerSeq);
-									if (serverAct != -1
-											&& F::SModify.locallyChosenAct == serverAct
-											&& F::SModify.locallyChosenSeq != -1
-											&& !(G::Util.IsDeployActivity(serverAct) && F::AdsMgr.IsAdsActive())) {
-										adsSeq = F::SModify.locallyChosenSeq;
-										if (G::Vars.adsLog) spdlog::info("[ADS] HookedAnimationParity: LOCAL-REUSE rawServerSeq={} act={} -> localSeq={}",
-											F::SModify.lastRawServerLayerSeq, serverAct, adsSeq);
-									}
-								}
-							}
-							if (adsSeq == -1) {
-								adsSeq = AdsResolveRemappedSequence(pLocalVMAds, F::SModify.lastRawServerLayerSeq);
-							}
+							int adsSeq = ResolveLocalAdsParitySequence(pLocalVMAds,
+								activeWeaponEntIdx, preserveServerSequence,
+								"HookedAnimationParity", newParity);
 							if (adsSeq != -1) {
 								// Write ADS sequence directly to m_nLayerSequence before the
 								// parity proxy fires — the engine will restart the animation
 								// layer using whatever sequence is in m_nLayerSequence.
 								pLocalVMAds->m_nLayerSequence() = adsSeq;
+								F::SModify.layerSeqChangedInThisUpdate = true;
+								F::SModify.layerSeqChangedFrame = I::GlobalVars
+									? I::GlobalVars->framecount : -1;
+								F::SModify.lastProcessedAnimParity = newParity;
+								F::SModify.animParityChosenSeq = adsSeq;
+								MarkLocalAdsLayerHandled(pLocalVMAds);
 								// Pass through parity to original proxy (engine needs the restart signal)
 								if (g_origAnimationParityProxy) {
 									g_origAnimationParityProxy(pData, pStruct, pOut);
@@ -807,7 +1413,7 @@ namespace F {
 							} else {
 								// ADS remap failed: if it's a reload/melee action, exit ADS
 								// and fall through to normal processing.
-								if (CheckAndExitAdsOnMissingAction(pLocalVMAds, F::SModify.lastRawServerLayerSeq, "HookedAnimationParity")) {
+								if (CheckAndExitAdsOnMissingAction(pLocalVMAds, preserveServerSequence, "HookedAnimationParity")) {
 									// ADS exited — fall through to normal processing
 								} else {
 									// Deploy activity while ADS is active (e.g. ladder exit
@@ -815,8 +1421,8 @@ namespace F {
 									// HookedLayerSequence didn't fire due to delta compression).
 									// Silently exit ADS so the normal deploy plays.
 									C_BaseAnimating* pAnimDeploy = pLocalVMAds->GetBaseAnimating();
-									int deployAct = (pAnimDeploy && F::SModify.lastRawServerLayerSeq >= 0)
-										? pAnimDeploy->GetSequenceActivityOffset(F::SModify.lastRawServerLayerSeq)
+									int deployAct = (pAnimDeploy && preserveServerSequence >= 0)
+										? pAnimDeploy->GetSequenceActivityOffset(preserveServerSequence)
 										: -1;
 									if (G::Util.IsDeployActivity(deployAct) && F::AdsMgr.IsAdsActive()) {
 										if (G::Vars.adsLog) spdlog::info("[ADS] HookedAnimationParity: deploy act={} while ADS active, SilentExitADS", deployAct);
@@ -826,7 +1432,7 @@ namespace F {
 										// The original parity proxy is called at the end of the function.
 										// This avoids blocking legitimate sequences (e.g. weapon
 										// pickup DRAW) when weapon-change detection hasn't caught up yet.
-										if (G::Vars.adsLog) spdlog::info("[ADS] HookedAnimationParity: ADS-BLOCK parity={} no remap, passthrough (serverLayerSeq={})", newParity, F::SModify.lastRawServerLayerSeq);
+										if (G::Vars.adsLog) spdlog::info("[ADS] HookedAnimationParity: ADS-BLOCK parity={} no remap, passthrough (localServerLayerSeq={})", newParity, preserveServerSequence);
 									}
 								}
 							}
@@ -847,7 +1453,7 @@ namespace F {
 		// the randomization and cause the server's original sequence to play instead of the local pick.
 		if (G::Vars.enableAdsSupport && !F::AdsMgr.NeedsRemapping()
 				&& !(F::SModify.layerSeqChangedInThisUpdate && F::SModify.layerSeqChangedFrame == I::GlobalVars->framecount)) {
-			int rawServerSeq = F::SModify.lastRawServerLayerSeq;
+			int rawServerSeq = preserveServerSequence;
 			if (rawServerSeq >= 0) {
 				C_BaseViewModel* pVMCheck = reinterpret_cast<C_BaseViewModel*>(pStruct);
 				if (pVMCheck && pVMCheck->GetClientClass()->m_ClassID == CTerrorViewModel) {
@@ -882,7 +1488,7 @@ namespace F {
 						int currentWeaponID = pWeapon ? GetLocalWeaponID(pWeapon) : -1;
 						if(G::Util.IsSequenceModifyEnabledForWeapon(currentWeaponID)) {
 							if (G::Vars.sequenceLog) {
-								int rawServerSequence = F::SModify.lastRawServerLayerSeq;
+								int rawServerSequence = preserveServerSequence;
 								int rawServerAct = (rawServerSequence >= 0) ? pViewModel->GetSequenceActivityOffset(rawServerSequence) : -1;
 								int vmSeq = pViewModel->m_nLayerSequence();
 								int vmAct = (vmSeq >= 0) ? pViewModel->GetSequenceActivityOffset(vmSeq) : -1;
@@ -974,7 +1580,7 @@ namespace F {
 										// never replay parity cache. Otherwise parity wrap-around
 										// (0..3 cycle) can hit stale cache on the 4th action and
 										// overwrite shove with unrelated cached sequences.
-										int rawServerSequence = F::SModify.lastRawServerLayerSeq;
+										int rawServerSequence = preserveServerSequence;
 										int rawServerActivity = (rawServerSequence >= 0) ? pViewModel->GetSequenceActivityOffset(rawServerSequence) : -1;
 										if (currentWeaponID != -1 && rawServerActivity != -1
 												&& SequenceModify::ShouldSkipActivity(currentWeaponID, rawServerActivity)) {
@@ -992,19 +1598,21 @@ namespace F {
 												&& F::SModify.locallyChosenSeq != -1
 												&& cachedAct != F::SModify.locallyChosenAct
 												&& !G::Util.IsDeployActivity(cachedAct)) {
-											SyncViewModelForPoly(reinterpret_cast<C_BaseAnimating*>(pViewModel), currentEntIndex);
 											pViewModel->m_nLayerSequence() = F::SModify.locallyChosenSeq;
 											F::SModify.animParityChosenSeq = F::SModify.locallyChosenSeq;
 											F::SModify.layerSeqChangedInThisUpdate = true;
 											F::SModify.layerSeqChangedFrame = currentFrame;
+											F::SModify.TraceMeleeRngReuse(pViewModel->GetBaseAnimating(), currentEntIndex, currentWeaponID,
+												F::SModify.locallyChosenAct, F::SModify.locallyChosenSeq, "HAP_STALE_PARITY", -1, newParity);
 											if (cachedAct != ACT_VM_IDLE && G::Vars.sequenceLog) {
 												spdlog::info("[SeqMod] HookedAnimationParity: STALE-PARITY-SKIP parity={} staleCachedAct={} localAct={} -> preserveSeq={} weaponID={}", newParity, cachedAct, F::SModify.locallyChosenAct, F::SModify.locallyChosenSeq, currentWeaponID);
 											}
 										} else {
-											SyncViewModelForPoly(reinterpret_cast<C_BaseAnimating*>(pViewModel), currentEntIndex);
 											pViewModel->m_nLayerSequence() = F::SModify.animParityChosenSeq;
 											F::SModify.layerSeqChangedInThisUpdate = true;
 											F::SModify.layerSeqChangedFrame = currentFrame;
+											F::SModify.TraceMeleeRngReuse(pViewModel->GetBaseAnimating(), currentEntIndex, currentWeaponID,
+												cachedAct, F::SModify.animParityChosenSeq, "HAP_CACHE", -1, newParity);
 											if (cachedAct != ACT_VM_IDLE && G::Vars.sequenceLog) {
 												spdlog::info("[SeqMod] HookedAnimationParity: CACHED-PARITY parity={} -> seq={} act={} weaponID={}", newParity, F::SModify.animParityChosenSeq, cachedAct, currentWeaponID);
 											}
@@ -1038,7 +1646,7 @@ namespace F {
 										// STALE-SKIP to block indefinitely, showing IDLE instead
 										// of the deploy animation.
 										if (newParity == F::SModify.lastProcessedAnimParity) {
-											int recoveryServerSeq = F::SModify.lastRawServerLayerSeq;
+											int recoveryServerSeq = preserveServerSequence;
 											int recoveryServerAct = (pViewModel && recoveryServerSeq >= 0)
 												? pViewModel->GetSequenceActivityOffset(recoveryServerSeq) : -1;
 											if (currentWeaponID != -1 && recoveryServerAct != -1
@@ -1057,21 +1665,20 @@ namespace F {
 													&& F::SModify.locallyChosenSeq != -1) {
 												// Priority 1: SetIdealActivity FORCE-APPLYed
 												F::SModify.animParityChosenSeq = F::SModify.locallyChosenSeq;
-												SyncViewModelForPoly(reinterpret_cast<C_BaseAnimating*>(pViewModel), currentEntIndex);
 												pViewModel->m_nLayerSequence() = F::SModify.locallyChosenSeq;
 												F::SModify.layerSeqChangedInThisUpdate = true;
 												F::SModify.layerSeqChangedFrame = currentFrame;
 												if (G::Vars.sequenceLog) spdlog::info("[SeqMod] HookedAnimationParity: STALE-SKIP-RECOVER parity={} -> localSeq={} localAct={} weaponID={}", newParity, F::SModify.locallyChosenSeq, F::SModify.locallyChosenAct, currentWeaponID);
 											} else if (pWeapon) {
-												// Priority 2: FRESH-PICK from lastRawServerLayerSeq
-												// (consistent with ADS logic — always use the raw
+												// Priority 2: FRESH-PICK from the handle-bound
+												// local raw server sequence
 												// server value, not m_nLayerSequence which may hold
 												// a previously randomized sequence)
 												int weaponID = GetLocalWeaponID(pWeapon);
 												if (weaponID != -1 && G::Util.IsSequenceModifyEnabledForWeapon(weaponID)) {
-													int currentLayerSeq = F::SModify.lastRawServerLayerSeq;
+													int currentLayerSeq = preserveServerSequence;
 													int staleAct = (currentLayerSeq >= 0) ? pViewModel->GetSequenceActivityOffset(currentLayerSeq) : -1;
-													// Deploy-activity fallback: if lastRawServerLayerSeq
+													// Deploy-activity fallback: if the local raw sequence
 													// maps to a non-Necola activity (e.g.
 													// switching between different weapon types
 													// where the value is from the old weapon),
@@ -1101,25 +1708,24 @@ namespace F {
 														// Prefer the server's raw sequence when it
 														// maps to the correct activity on the current
 														// model.  Delta compression guarantees that
-														// when HLS doesn't fire, lastRawServerLayerSeq
+														// when HLS doesn't fire, the handle-bound raw value
 														// == the server's intended deploy sequence.
 														// SelectRandomSequence may run on a stale
 														// viewmodel model (old weapon) if PostDataUpdate
 														// hasn't updated yet.  A sequence valid on the
 														// old model may map to a different activity
 														// (e.g. attack) on the new weapon's model.
-														int freshSeq = -1;
-														if (F::SModify.lastRawServerLayerSeq != -1) {
-															int rawAct = pViewModel->GetSequenceActivityOffset(F::SModify.lastRawServerLayerSeq);
-															if (rawAct == staleAct) {
-																freshSeq = F::SModify.lastRawServerLayerSeq;
+															int freshSeq = -1;
+															if (preserveServerSequence != -1) {
+																int rawAct = pViewModel->GetSequenceActivityOffset(preserveServerSequence);
+																if (rawAct == staleAct) {
+																	freshSeq = preserveServerSequence;
+																}
 															}
-														}
-														SyncViewModelForPoly(reinterpret_cast<C_BaseAnimating*>(pViewModel), currentEntIndex);
-														if (freshSeq == -1) {
-															freshSeq = pViewModel->SelectRandomSequence(staleAct);
-														}
-														if (freshSeq != -1) {
+															if (freshSeq == -1) {
+																freshSeq = pViewModel->SelectRandomSequence(staleAct);
+															}
+															if (freshSeq != -1) {
 															F::SModify.animParityChosenSeq = freshSeq;
 															pViewModel->m_nLayerSequence() = freshSeq;
 															F::SModify.locallyChosenSeq = freshSeq;
@@ -1145,12 +1751,12 @@ namespace F {
 										} else if (pWeapon) {
 											int weaponID = GetLocalWeaponID(pWeapon);
 											if (weaponID != -1 && G::Util.IsSequenceModifyEnabledForWeapon(weaponID)) {
-												// Use lastRawServerLayerSeq (raw server value) as input,
-												// consistent with ADS-BLOCK logic.  m_nLayerSequence may
+												// Use the handle-bound local raw server value as input,
+												// consistent with ADS-BLOCK logic. m_nLayerSequence may
 												// hold a previously randomized value from HookedLayerSequence.
-												int currentLayerSeq = F::SModify.lastRawServerLayerSeq;
+												int currentLayerSeq = preserveServerSequence;
 												int act = (currentLayerSeq >= 0) ? pViewModel->GetSequenceActivityOffset(currentLayerSeq) : -1;
-												// Deploy-activity fallback: if lastRawServerLayerSeq
+												// Deploy-activity fallback: if the local raw sequence
 												// maps to a non-Necola activity on the current
 												// weapon's model (e.g. switching between
 												// different weapon types where both values
@@ -1181,8 +1787,13 @@ namespace F {
 												}
 												if (act != -1 && G::Util.isNecolaActivity(act) && !SequenceModify::ShouldSkipActivity(weaponID, act)) {
 													int newSeq;
-													if (F::SModify.locallyChosenAct == act && F::SModify.locallyChosenSeq != -1) {
+													const bool canReuseLocal = SequenceModify::IsMeleeRandomActivity(act)
+														? F::SModify.CanReuseLocalChoice(act, currentEntIndex, I::GlobalVars->curtime)
+														: (F::SModify.locallyChosenAct == act && F::SModify.locallyChosenSeq != -1);
+													if (canReuseLocal) {
 														newSeq = F::SModify.locallyChosenSeq;
+														F::SModify.TraceMeleeRngReuse(pViewModel->GetBaseAnimating(), currentEntIndex, currentWeaponID,
+															act, newSeq, "HAP_LOCAL", -1, newParity);
 														if (act != ACT_VM_IDLE && G::Vars.sequenceLog) {
 															spdlog::info("[SeqMod] HookedAnimationParity: LOCAL-REUSE parity={} act={} -> reuseSeq={} weaponID={}", newParity, act, newSeq, currentWeaponID);
 														}
@@ -1205,39 +1816,48 @@ namespace F {
 																spdlog::info("[SeqMod] HookedAnimationParity: STALE-EXPIRED parity={} act={} localAct={} age={:.3f}s weaponID={}", newParity, act, F::SModify.locallyChosenAct, curTime - F::SModify.lastPickTime, currentWeaponID);
 															}
 															F::SModify.locallyApplied = false;
-															newSeq = F::SModify.lastRawServerLayerSeq;
+															newSeq = preserveServerSequence;
 														} else {
-														newSeq = F::SModify.locallyChosenSeq;
-														if (act != ACT_VM_IDLE && G::Vars.sequenceLog) {
-															spdlog::info("[SeqMod] HookedAnimationParity: STALE-SKIP parity={} staleAct={} localAct={} -> preserveSeq={} weaponID={}", newParity, act, F::SModify.locallyChosenAct, newSeq, currentWeaponID);
+															newSeq = F::SModify.locallyChosenSeq;
+															F::SModify.TraceMeleeRngReuse(pViewModel->GetBaseAnimating(), currentEntIndex, currentWeaponID,
+																act, newSeq, "HAP_STALE", -1, newParity);
+															if (act != ACT_VM_IDLE && G::Vars.sequenceLog) {
+																spdlog::info("[SeqMod] HookedAnimationParity: STALE-SKIP parity={} staleAct={} localAct={} -> preserveSeq={} weaponID={}", newParity, act, F::SModify.locallyChosenAct, newSeq, currentWeaponID);
+															}
 														}
-													}
 													} else {
-														SyncViewModelForPoly(reinterpret_cast<C_BaseAnimating*>(pViewModel), currentEntIndex);
+														bool selectedFromServer = false;
 														// For recent weapon changes, prefer the
 														// server's raw sequence (same reasoning as
 														// STALE-SKIP-FRESH-PICK: SelectRandomSequence
 														// may run on a stale viewmodel model where
 														// the picked seq maps to a different activity
 														// on the new weapon's model).
-														if (F::SModify.lastRawServerLayerSeq != -1
+														if (preserveServerSequence != -1
 																&& F::SModify.weaponChangedFrame > 0
 																&& (currentFrame - F::SModify.weaponChangedFrame) < 100) {
-															int rawAct = pViewModel->GetSequenceActivityOffset(F::SModify.lastRawServerLayerSeq);
+															int rawAct = pViewModel->GetSequenceActivityOffset(preserveServerSequence);
 															if (rawAct == act) {
-																newSeq = F::SModify.lastRawServerLayerSeq;
+																newSeq = preserveServerSequence;
+																selectedFromServer = true;
 															} else {
 																newSeq = pViewModel->SelectRandomSequence(act);
 															}
 														} else {
 															newSeq = pViewModel->SelectRandomSequence(act);
 														}
+														if (selectedFromServer) {
+															F::SModify.TraceMeleeRngReuse(pViewModel->GetBaseAnimating(), currentEntIndex, currentWeaponID,
+																act, newSeq, "HAP_SERVER_SEQUENCE", preserveServerSequence, newParity);
+														} else {
+															F::SModify.TraceMeleeRngDraw(pViewModel->GetBaseAnimating(), currentEntIndex, currentWeaponID,
+																act, newSeq, "HAP_UNIFORM_SELECT", -1, newParity);
+														}
 														if (act != ACT_VM_IDLE && G::Vars.sequenceLog) {
 															spdlog::info("[SeqMod] HookedAnimationParity: FRESH-PICK parity={} act={} -> freshSeq={} weaponID={}", newParity, act, newSeq, currentWeaponID);
 														}
 													}
 													if (newSeq != -1) {
-														SyncViewModelForPoly(reinterpret_cast<C_BaseAnimating*>(pViewModel), currentEntIndex);
 														pViewModel->m_nLayerSequence() = newSeq;
 														F::SModify.layerSeqChangedInThisUpdate = true;
 														F::SModify.layerSeqChangedFrame = currentFrame;
@@ -1305,6 +1925,58 @@ namespace F {
 	// to m_nLayerSequence via g_origLayerSequenceProxy.
 	void HookedNewSequenceParity(const CRecvProxyData* pData, void* pStruct, void* pOut) {
 		int newParity = pData->m_Value.m_Int;
+		C_BaseViewModel* proxyViewModel =
+			reinterpret_cast<C_BaseViewModel*>(pStruct);
+		const int preserveServerSequence =
+			GetLocalRawServerLayerSequence(proxyViewModel);
+		if (!SyncLocalViewModelForPoly(
+				proxyViewModel, "HookedNewSequenceParity",
+				preserveServerSequence, false)) {
+			FreshLocalDeployChoice choice{};
+			if (GetFreshLocalDeployChoice(proxyViewModel, choice)) {
+				SeedFreshLocalDeployChoice(choice, preserveServerSequence);
+				proxyViewModel->m_nLayerSequence() = choice.sequence;
+				F::SModify.animParityChosenSeq = choice.sequence;
+				if (G::Vars.sequenceLog) {
+					spdlog::info("[SeqMod] HookedNewSequenceParity: MODEL-PENDING-LOCAL parity={} localAct={} -> localSeq={} weaponEnt={}",
+						newParity, choice.activity, choice.sequence,
+						choice.weaponEntityIndex);
+				}
+				if (g_origNewSequenceParityProxy) {
+					g_origNewSequenceParityProxy(pData, pStruct, pOut);
+				} else {
+					*(int*)pOut = newParity;
+				}
+				return;
+			}
+			F::SModify.InvalidateModelCaches();
+			if (g_origNewSequenceParityProxy) g_origNewSequenceParityProxy(pData, pStruct, pOut);
+			else *(int*)pOut = newParity;
+			return;
+		}
+		ObserveModeCServerSequence(
+			proxyViewModel,
+			preserveServerSequence);
+
+		const EmptyReloadNetworkResult emptyReload =
+			ResolveEmptyReloadNetwork(
+				proxyViewModel, preserveServerSequence, true);
+		if (emptyReload.handled) {
+			if (!emptyReload.layerAppliedThisFrame) {
+				proxyViewModel->m_nLayerSequence() =
+					emptyReload.selectedSequence;
+				SeedEmptyReloadNetworkChoice(proxyViewModel,
+					emptyReload, preserveServerSequence);
+				F::EmptyReloadMgr.MarkLayerApplied(proxyViewModel,
+					emptyReload.weapon, emptyReload.sourceActivity);
+			}
+			if (g_origNewSequenceParityProxy) {
+				g_origNewSequenceParityProxy(pData, pStruct, pOut);
+			} else {
+				*(int*)pOut = newParity;
+			}
+			return;
+		}
 
 		// Preserve ADS on weapon switch (parity path): fires even when m_nLayerSequence
 		// is delta-compressed (same sequence index across weapon models).  When a
@@ -1312,10 +1984,12 @@ namespace F {
 		// changed), restore the stored ADS state and write its ADS draw sequence.
 		if (G::Vars.enableAdsSupport) {
 			C_BaseViewModel* pVMDeploy = reinterpret_cast<C_BaseViewModel*>(pStruct);
-			if (pVMDeploy && pVMDeploy->GetClientClass()->m_ClassID == CTerrorViewModel && F::SModify.lastRawServerLayerSeq >= 0) {
+			if (pVMDeploy && pVMDeploy->GetClientClass()->m_ClassID == CTerrorViewModel && preserveServerSequence >= 0) {
 				C_BaseAnimating* pAnimDeploy = pVMDeploy->GetBaseAnimating();
-				int deployAct = pAnimDeploy ? pAnimDeploy->GetSequenceActivityOffset(F::SModify.lastRawServerLayerSeq) : -1;
+				int deployAct = pAnimDeploy ? pAnimDeploy->GetSequenceActivityOffset(preserveServerSequence) : -1;
 				bool isDeployAct = (G::Util.IsDeployActivity(deployAct) || deployAct == ACT_VM_DRAW);
+				LogPreserveRestoreProbe("HookedNewSequenceParity",
+					preserveServerSequence, deployAct, isDeployAct);
 				if (isDeployAct && F::AdsMgr.NeedsRemapping()) {
 					C_TerrorPlayer* pLocalDeploy = I::ClientEntityList->GetClientEntity(I::EngineClient->GetLocalPlayer())->As<C_TerrorPlayer*>();
 					if (pLocalDeploy && !pLocalDeploy->deadflag()) {
@@ -1323,7 +1997,7 @@ namespace F {
 					}
 				}
 				if (isDeployAct) {
-					int restoreSeq = F::AdsMgr.TryRestorePreservedAdsOnDeploy(pVMDeploy, deployAct);
+					int restoreSeq = F::AdsMgr.TryRestorePreservedAdsOnDeploy(pVMDeploy, preserveServerSequence, deployAct);
 					if (restoreSeq != -1) {
 						if (G::Vars.adsLog) spdlog::info("[ADS] HookedNewSequenceParity: preserve-restore applied seq={} act={}", restoreSeq, deployAct);
 						pVMDeploy->m_nLayerSequence() = restoreSeq;
@@ -1334,6 +2008,15 @@ namespace F {
 					}
 				}
 			}
+		}
+
+		if (IsPreserveRestoreHandledForCurrentSequence(preserveServerSequence)) {
+			C_BaseViewModel* pVMRestored = reinterpret_cast<C_BaseViewModel*>(pStruct);
+			pVMRestored->m_nLayerSequence() = F::SModify.preserveRestoreSequence;
+			if (g_origNewSequenceParityProxy) {
+				g_origNewSequenceParityProxy(pData, pStruct, pOut);
+			}
+			return;
 		}
 
 		// ADS/MIXED protection: when ADS or MIXED is active, pass through parity signal.
@@ -1347,32 +2030,33 @@ namespace F {
 					if (pVMAds && pVMAds->GetClientClass()->m_ClassID == CTerrorViewModel) {
 						C_BaseViewModel* pLocalVMAds = pLocalAds->m_hViewModel()->As<C_BaseViewModel*>();
 						if (pLocalVMAds && pLocalVMAds->entindex() == pVMAds->entindex()) {
+							C_TerrorWeapon* pActiveWeaponAds = pLocalAds->GetActiveWeapon()->As<C_TerrorWeapon*>();
+							int activeWeaponEntIdx = pActiveWeaponAds ? pActiveWeaponAds->entindex() : -1;
 							if (G::Vars.adsLog) spdlog::info("[ADS] HookedNewSequenceParity: ADS-BLOCK parity={}", newParity);
+							const bool layerHandledThisFrame =
+								WasLocalAdsLayerHandledThisFrame(pLocalVMAds);
+							if(layerHandledThisFrame) {
+								if(G::Vars.adsLog) spdlog::info("[ADS] HookedNewSequenceParity: ADS-SKIP-LAYER-HANDLED parity={} seq={}",
+									newParity, pLocalVMAds->m_nLayerSequence());
+								if(g_origNewSequenceParityProxy) {
+									g_origNewSequenceParityProxy(pData, pStruct, pOut);
+								}
+								return;
+							}
 							// Write ADS-remapped layer sequence before passing through parity.
 							// LOCAL-REUSE: prefer the pre-chosen local sequence over a fresh
 							// random pick to avoid restarting with a different variant.
-							int adsSeq = -1;
-							{
-								C_BaseAnimating* pAnim = pLocalVMAds->GetBaseAnimating();
-								if (pAnim && F::SModify.lastRawServerLayerSeq >= 0) {
-									int serverAct = pAnim->GetSequenceActivityOffset(F::SModify.lastRawServerLayerSeq);
-									if (serverAct != -1
-											&& F::SModify.locallyChosenAct == serverAct
-											&& F::SModify.locallyChosenSeq != -1
-											&& !(G::Util.IsDeployActivity(serverAct) && F::AdsMgr.IsAdsActive())) {
-										adsSeq = F::SModify.locallyChosenSeq;
-										if (G::Vars.adsLog) spdlog::info("[ADS] HookedNewSequenceParity: LOCAL-REUSE rawServerSeq={} act={} -> localSeq={}",
-											F::SModify.lastRawServerLayerSeq, serverAct, adsSeq);
-									}
-								}
-							}
-							if (adsSeq == -1) {
-								adsSeq = AdsResolveRemappedSequence(pLocalVMAds, F::SModify.lastRawServerLayerSeq);
-							}
+							int adsSeq = ResolveLocalAdsParitySequence(pLocalVMAds,
+								activeWeaponEntIdx, preserveServerSequence,
+								"HookedNewSequenceParity", newParity);
 							if (adsSeq != -1) {
 								// Write ADS sequence directly to m_nLayerSequence before the
 								// parity proxy fires.
 								pLocalVMAds->m_nLayerSequence() = adsSeq;
+								F::SModify.layerSeqChangedInThisUpdate = true;
+								F::SModify.layerSeqChangedFrame = I::GlobalVars
+									? I::GlobalVars->framecount : -1;
+								MarkLocalAdsLayerHandled(pLocalVMAds);
 								// Pass through parity to original proxy but skip SequenceModify logic
 								if (g_origNewSequenceParityProxy) {
 									g_origNewSequenceParityProxy(pData, pStruct, pOut);
@@ -1381,20 +2065,20 @@ namespace F {
 							} else {
 								// ADS remap failed: if it's a reload/melee action, exit ADS
 								// and fall through to normal processing.
-								if (CheckAndExitAdsOnMissingAction(pLocalVMAds, F::SModify.lastRawServerLayerSeq, "HookedNewSequenceParity")) {
+								if (CheckAndExitAdsOnMissingAction(pLocalVMAds, preserveServerSequence, "HookedNewSequenceParity")) {
 									// ADS exited — fall through to normal processing
 								} else {
 									// Deploy activity while ADS is active (e.g. ladder exit re-equips
 									// the weapon). Silently exit ADS so the normal deploy plays.
 									C_BaseAnimating* pAnimDeploy = pLocalVMAds->GetBaseAnimating();
-									int deployAct = (pAnimDeploy && F::SModify.lastRawServerLayerSeq >= 0)
-										? pAnimDeploy->GetSequenceActivityOffset(F::SModify.lastRawServerLayerSeq)
+									int deployAct = (pAnimDeploy && preserveServerSequence >= 0)
+										? pAnimDeploy->GetSequenceActivityOffset(preserveServerSequence)
 										: -1;
 									if (G::Util.IsDeployActivity(deployAct) && F::AdsMgr.IsAdsActive()) {
 										if (G::Vars.adsLog) spdlog::info("[ADS] HookedNewSequenceParity: deploy act={} while ADS active, SilentExitADS", deployAct);
 										F::AdsMgr.SilentExitADS();
 									} else {
-										if (G::Vars.adsLog) spdlog::info("[ADS] HookedNewSequenceParity: ADS-BLOCK parity={} (no remap, serverLayerSeq={})", newParity, F::SModify.lastRawServerLayerSeq);
+										if (G::Vars.adsLog) spdlog::info("[ADS] HookedNewSequenceParity: ADS-BLOCK parity={} (no remap, localServerLayerSeq={})", newParity, preserveServerSequence);
 										// Pass through parity to original proxy but skip SequenceModify logic
 										if (g_origNewSequenceParityProxy) {
 											g_origNewSequenceParityProxy(pData, pStruct, pOut);
@@ -1418,7 +2102,7 @@ namespace F {
 		// the randomization and cause the server's original sequence to play instead of the local pick.
 		if (G::Vars.enableAdsSupport && !F::AdsMgr.NeedsRemapping()
 				&& !(F::SModify.layerSeqChangedInThisUpdate && F::SModify.layerSeqChangedFrame == I::GlobalVars->framecount)) {
-			int rawServerSeq = F::SModify.lastRawServerLayerSeq;
+			int rawServerSeq = preserveServerSequence;
 			if (rawServerSeq >= 0) {
 				C_BaseViewModel* pVMCheck = reinterpret_cast<C_BaseViewModel*>(pStruct);
 				if (pVMCheck && pVMCheck->GetClientClass()->m_ClassID == CTerrorViewModel) {
@@ -1450,10 +2134,10 @@ namespace F {
 				if (pViewModel && pViewModel->GetClientClass()->m_ClassID == CTerrorViewModel) {
 					C_BaseViewModel* pLocalViewModel = pLocal->m_hViewModel()->As<C_BaseViewModel*>();
 					if (pLocalViewModel && pLocalViewModel->entindex() == pViewModel->entindex()) {
-						// Use lastRawServerLayerSeq (raw server value) as input,
-						// consistent with ADS-BLOCK logic.  m_nLayerSequence may
+						// Use the handle-bound local raw server value as input.
+						// m_nLayerSequence may
 						// hold a previously randomized value from HookedLayerSequence.
-						int currentLayerSeq = F::SModify.lastRawServerLayerSeq;
+						int currentLayerSeq = preserveServerSequence;
 						int trackedAct = (currentLayerSeq >= 0) ? pViewModel->GetSequenceActivityOffset(currentLayerSeq) : -1;
 
 						// Normal path — both parity and m_nLayerSequence (or m_nAnimationParity)
@@ -1490,12 +2174,17 @@ namespace F {
 									int act = pViewModel->GetSequenceActivityOffset(currentLayerSeq);
 									if (act != -1 && G::Util.isNecolaActivity(act) && !SequenceModify::ShouldSkipActivity(weaponID, act)) {
 										int newSequence;
+										const bool canReuseLocal = SequenceModify::IsMeleeRandomActivity(act)
+											? F::SModify.CanReuseLocalChoice(act, pWeapon->entindex(), I::GlobalVars->curtime)
+											: (F::SModify.locallyChosenAct == act && F::SModify.locallyChosenSeq != -1);
 										// Reuse the locally pre-chosen sequence (picked by
 										// SetIdealActivity before the network update) to keep
 										// local and network animations in sync, preventing
 										// the 1-frame flicker.
-										if (F::SModify.locallyChosenAct == act && F::SModify.locallyChosenSeq != -1) {
+										if (canReuseLocal) {
 											newSequence = F::SModify.locallyChosenSeq;
+											F::SModify.TraceMeleeRngReuse(pViewModel->GetBaseAnimating(), pWeapon->entindex(), weaponID,
+												act, newSequence, "HNSP_LOCAL", -1, newParity);
 											if (act != ACT_VM_IDLE && G::Vars.sequenceLog) {
 												spdlog::info("[SeqMod] HookedNewSequenceParity: LOCAL-REUSE parity={} act={} -> reuseSeq={} weaponID={}", newParity, act, newSequence, weaponID);
 											}
@@ -1507,11 +2196,15 @@ namespace F {
 											// from a previous action while a new action was already
 											// FORCE-APPLYed.  Reuse the locally-applied sequence.
 											newSequence = F::SModify.locallyChosenSeq;
+											F::SModify.TraceMeleeRngReuse(pViewModel->GetBaseAnimating(), pWeapon->entindex(), weaponID,
+												act, newSequence, "HNSP_STALE", -1, newParity);
 											if (act != ACT_VM_IDLE && G::Vars.sequenceLog) {
 												spdlog::info("[SeqMod] HookedNewSequenceParity: STALE-SKIP parity={} staleAct={} localAct={} -> preserveSeq={} weaponID={}", newParity, act, F::SModify.locallyChosenAct, newSequence, weaponID);
 											}
 										} else {
 											newSequence = pViewModel->SelectRandomSequence(act);
+											F::SModify.TraceMeleeRngDraw(pViewModel->GetBaseAnimating(), pWeapon->entindex(), weaponID,
+												act, newSequence, "HNSP_FRESH_SELECT", -1, newParity);
 											if (act != ACT_VM_IDLE && G::Vars.sequenceLog) {
 												spdlog::info("[SeqMod] HookedNewSequenceParity: FRESH-PICK parity={} act={} -> freshSeq={} weaponID={}", newParity, act, newSequence, weaponID);
 											}
@@ -1622,15 +2315,33 @@ namespace F {
 		insideSetIdealActivity = false;
 		insideSetIdealActivityPickedAct = -1;
 		insideSetIdealActivityPickedSeq = -1;
+		insideSetIdealActivityPickedByNecola = false;
 		lastProcessedAnimParity = -1;
 		animParityChosenSeq = -1;
 		lastLayerPickServerSeq = -1;
 		lastLayerPickAct = -1;
 		lastLayerPickSeq = -1;
 		lastRawServerLayerSeq = -1;
+		lastLocalRawServerLayerSeq = -1;
+		lastLocalRawServerLayerViewModelEntIdx = -1;
+		lastLocalRawServerLayerViewModelHandle.Term();
 		weaponChangedFrame = -1;
 		layerSeqChangedInThisUpdate = false;
 		layerSeqChangedFrame = -1;
+		ResetAdsParityCoordination();
+		preserveRestoreInThisUpdate = false;
+		preserveRestoreFrame = -1;
+		preserveRestoreServerSequence = -1;
+		preserveRestoreSequence = -1;
+		meleeRngDrawId = 0;
+		meleeRngLastWeaponEntIdx = -1;
+		meleeRngLastActivity = -1;
+		meleeRngLastSequence = -1;
+		meleeRngLastDrawTime = 0.0f;
+		meleeRngLastDebounceDrawId = -1;
+		meleeRngLastDebounceIncomingSeq = -1;
+		meleeRngLastDebounceCachedSeq = -1;
+		meleeRngLastDebounceSource = nullptr;
 	}
 
 	

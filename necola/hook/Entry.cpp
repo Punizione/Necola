@@ -8,21 +8,89 @@
 #include "./Feature/KillStatistics/KillStatistics.h"
 #include "./Feature/ModPolymorphism/AddonModelInlineHook.h"
 #include "./Feature/ModPolymorphism/ModPolymorphism.h"
+#include "./Feature/ModPolymorphism/MdlRuntimeBridge.h"
 
 #include "./Feature/WeaponParticleModify/WeaponTracersInlineHook.h"
 #include "./Feature/WeaponParticleModify/EngineParticleManager.h"
 #include "./Feature/SequenceModify/SequenceModify.h"
 #include "./Feature/CommandManager/CommandManager.h"
 #include "./Feature/MenuManager/MenuManager.h"
-#include "./Feature/HitMarker/HitMarker.h"
-#include "./Feature/DamageShower/DamageShower.h"
 #include "./Feature/HeapSizeHook/HeapSizeHook.h"
 #include "../sdk/utils/FeatureConfigManager.h"
 #include "./Feature/AdsSupport/AdsSupport.h"
+#include "./Feature/AdsSupport/AdsScopeRenderTarget.h"
+#include "./Feature/ViewModelAddon/ViewModelAddonConfig.h"
+#include "./Feature/ViewModelAddon/ViewModelAddonEditor.h"
+#include "./Feature/ViewModelAddon/ViewModelAddonManager.h"
+#include "./Feature/ViewModelCamera/ViewModelCameraController.h"
+
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
 
 void CGlobal_ModuleEntry::Load()
 {
 	G::Vars.Load();
+	const nlohmann::json loggingConfig = NecolaConfig::LoadConfig();
+	if(loggingConfig.is_object()) {
+		const auto addonSection = loggingConfig.find("ViewModelAddon");
+		if(addonSection != loggingConfig.end()) {
+			G::Vars.viewModelAddonLog = false;
+			if(addonSection->is_object()) {
+				const auto addonLog = addonSection->find("AddonLog");
+				if(addonLog != addonSection->end() && addonLog->is_boolean()) {
+					G::Vars.viewModelAddonLog = addonLog->get<bool>();
+				}
+			}
+		}
+
+		const auto adsSection = loggingConfig.find("AdsSupport");
+		if(adsSection != loggingConfig.end()) {
+			if(!adsSection->is_object()) {
+				G::Vars.adsScopeLog = false;
+				G::Vars.adsScopeRenderTargetSize = 512;
+			} else {
+				G::Vars.adsScopeLog = false;
+				const auto scopeLog = adsSection->find("ScopeLog");
+				if(scopeLog != adsSection->end() && scopeLog->is_boolean()) {
+					G::Vars.adsScopeLog = scopeLog->get<bool>();
+				}
+				// Semi-hidden knob: read-only here and sanitized (256/512/1024,
+				// else 512); never written back by SaveConfig. Must run before
+				// the engine's native render-target allocation window.
+				int scopeRenderTargetSize = 512;
+				const auto configuredSize =
+					adsSection->find("ScopeRenderTargetSize");
+				if(configuredSize != adsSection->end()
+						&& configuredSize->is_number_integer()) {
+					const auto value = configuredSize->get<
+						nlohmann::json::number_integer_t>();
+					if(value == 256 || value == 512 || value == 1024) {
+						scopeRenderTargetSize = static_cast<int>(value);
+					}
+				}
+				G::Vars.adsScopeRenderTargetSize = scopeRenderTargetSize;
+			}
+		}
+	}
+
+	// The engine registers built-in render targets very early. Acquire
+	// VMaterialSystem080 and hook the closing edge of that native allocation
+	// window before the legacy serverbrowser/client initialization waits. The
+	// ADS target size starts with the kpatch.ini value and may be replaced above
+	// by the sanitized early JSON override before this allocation window.
+	while (!GetModuleHandleA("materialsystem.dll")) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	while (!I::MaterialSystem) {
+		I::MaterialSystem = U::Interface.Get<IMaterialSystem*>(
+			"materialsystem.dll", "VMaterialSystem080");
+		if (!I::MaterialSystem) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+	F::AdsScopeRT.InstallNativeAllocationHook();
+
 	if(G::Vars.enableHeapSizeHook) {
 		while (!GetModuleHandleA("tier0.dll")){
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -75,6 +143,9 @@ void CGlobal_ModuleEntry::Load()
 	while (!GetModuleHandleA("engine.dll")){
 		std::this_thread::sleep_for(std::chrono::seconds(1));
 	}
+	while (!GetModuleHandleA("materialsystem.dll")){
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+	}
 	while (!GetModuleHandleA("datacache.dll")){
 		std::this_thread::sleep_for(std::chrono::seconds(1));
 	}
@@ -85,9 +156,6 @@ void CGlobal_ModuleEntry::Load()
 		std::this_thread::sleep_for(std::chrono::seconds(1));
 	}
 	while (!GetModuleHandleA("vguimatsurface.dll")){
-		std::this_thread::sleep_for(std::chrono::seconds(1));
-	}
-	while (!GetModuleHandleA("soundemittersystem.dll")){
 		std::this_thread::sleep_for(std::chrono::seconds(1));
 	}
 	while (!GetModuleHandleA("soundemittersystem.dll")){
@@ -105,13 +173,15 @@ void CGlobal_ModuleEntry::Load()
 		I::ModelInfo        = U::Interface.Get<IVModelInfo*>("engine.dll", "VModelInfoClient004");
 		// I::GameMovement     = U::Interface.Get<IGameMovement*>("client.dll", "GameMovement001");
 		// I::AchievementMgr = U::Interface.Get<IAchievementMgr*>("engine.dll", "ACHIEVEMENTMGR_INTERFACE_VERSION001");
-		// I::ModelRender      = U::Interface.Get<IVModelRender*>("engine.dll", "VEngineModel016");
+		I::ModelRender      = U::Interface.Get<IVModelRender*>("engine.dll", "VEngineModel016");
 		I::GameEventManager = U::Interface.Get<IGameEventManager2*>("engine.dll", "GAMEEVENTSMANAGER002");
 		I::EngineVGui       = U::Interface.Get<IEngineVGui*>("engine.dll", "VEngineVGui001");
 		I::EngineClient     = U::Interface.Get<IVEngineClient*>("engine.dll", "VEngineClient013");
 		I::EngineSound 		= U::Interface.Get<IEngineSound*>("engine.dll", "IEngineSoundClient003");
 		I::NetworkStringTable = U::Interface.Get<INetworkStringTableContainer*>("engine.dll", "VEngineClientStringTable001");
 		I::EngineTrace		= U::Interface.Get<IEngineTrace*>("engine.dll", "EngineTraceClient003");
+		I::RenderView       = U::Interface.Get<IVRenderView*>("engine.dll", "VEngineRenderView013");
+		I::MaterialSystem  = U::Interface.Get<IMaterialSystem*>("materialsystem.dll", "VMaterialSystem080");
 		
 		I::MDLCache 		= U::Interface.Get<IMDLCache*>("datacache.dll", "MDLCache004");
 
@@ -123,7 +193,6 @@ void CGlobal_ModuleEntry::Load()
 		I::MatSystemSurface = U::Interface.Get<IMatSystemSurface*>("vguimatsurface.dll", "VGUI_Surface031");
 		//I::InputSystem		= U::Interface.Get<IInputSystem*>("inputsystem.dll", "InputSystemVersion001");
 		I::SoundEmitterSystemBase		= U::Interface.Get<ISoundEmitterSystemBase*>("soundemittersystem.dll", "VSoundEmitter003");
-		//I::Cvars	        = U::Interface.Get<ICvar*>("vstdlib.dll", "VEngineCvar007");
 		{
 			I::ClientMode = **reinterpret_cast<void***>(U::Offsets.m_dwClientMode);
 			I::GlobalVars = **reinterpret_cast<CGlobalVarsBase***>(U::Offsets.m_dwGlobalVars);
@@ -131,7 +200,6 @@ void CGlobal_ModuleEntry::Load()
 			// std::cout << I::ParticleSystemMgr << std::endl;
 		}
 	}
-
 	// rand seed
 	{
 		srand(time(NULL));
@@ -140,17 +208,11 @@ void CGlobal_ModuleEntry::Load()
 
 
 	G::InputManagerI.Init();
+	F::ViewModelCameraMgr.Initialize();
 	G::Hooks.Init();
 
-	// Initialize EventListener2 subclasses for damage and hitmarker features
-	// if (G::Vars.enableDamageShower) {
-	//	F::DMGShower.Init();
-	// }
-	if (G::Vars.enableHitMarker) {
-		F::HitMarkerInstance.Init();
-	}
-
 	if(G::Vars.enableModelPolymorphism) {
+		if(MdlRuntimeBridge::Enabled) F::MdlRuntime.Initialize();
 		if(U::Offsets.m_dwCreateAddonModel) {
 			//spdlog::debug("[NecolaPolymorphis]Entry::Hook Sub10226320");
 			F::AddonModelModify.SetBaseFunctionAddress(U::Offsets.m_dwCreateAddonModel);
@@ -170,14 +232,29 @@ void CGlobal_ModuleEntry::Load()
 			F::ParticlekHook.InstallHook();
 		}
 	}
-	// Load FeatureConfig BEFORE hooking RecvProps, so that logging flags
-	// (sequenceLog, adsLog) are available when RecvPropDataHook runs.
+	// Load FeatureConfig BEFORE feature initialization and RecvProp hooks so
+	// category logging flags are available to every startup path.
+	bool viewModelAddonEnabledConfigured = false;
 	{
 		nlohmann::json doc = NecolaConfig::LoadConfig();
-		if(G::Vars.openKillStatistics) {
-			F::KSCounter.loadFromDoc(doc);
-			G::Vars.killCountMode = F::KSCounter.killCountMode;
+		if(doc.contains("ViewModelAddon") && doc["ViewModelAddon"].is_object()) {
+			const auto& addon = doc["ViewModelAddon"];
+			G::Vars.viewModelAddonLog = addon.value("AddonLog", false);
+			if(addon.contains("Enabled") && addon["Enabled"].is_boolean()) {
+				G::Vars.viewModelAddonEnabled = addon["Enabled"].get<bool>();
+				viewModelAddonEnabledConfigured = true;
+			} else {
+				G::Vars.viewModelAddonEnabled = false;
+			}
+		} else {
+			G::Vars.viewModelAddonEnabled = false;
+			G::Vars.viewModelAddonLog = false;
 		}
+		// The statistics runtime switch controls event processing, not whether its
+		// persisted menu mode is visible. Always load the saved mode so the menu
+		// title is correct even when statistics collection is disabled.
+		F::KSCounter.loadFromDoc(doc);
+		G::Vars.killCountMode = F::KSCounter.killCountMode;
 		F::Inspect.loadFromDoc(doc);
 		if (doc.contains("SequenceModify")) {
 			const auto& seq = doc["SequenceModify"];
@@ -246,9 +323,48 @@ void CGlobal_ModuleEntry::Load()
 		}
 		// Load all ADS config (enableAdsSupport, adsLog, adsHideCrosshairMode, per-weapon crosshair, scope modes)
 		F::AdsMgr.LoadConfig(doc);
-		// Load DamageShower config (dmgParticle, maxDistance, dmgDisplayInterval)
-		F::DMGShower.loadFromDoc(doc);
 	}
+	std::optional<bool> legacyViewModelAddonEnabled;
+	const bool viewModelAddonProfilesLoaded =
+		F::ViewModelAddonConfigMgr.Load(&legacyViewModelAddonEnabled);
+	if(!viewModelAddonProfilesLoaded) {
+		if(G::Vars.viewModelAddonLog) {
+			spdlog::warn("[ViewModelAddon] Profiles disabled for this session: {}",
+				F::ViewModelAddonConfigMgr.LastError());
+		}
+	}
+	if(legacyViewModelAddonEnabled.has_value()) {
+		bool featureSwitchPersisted = viewModelAddonEnabledConfigured;
+		if(!viewModelAddonEnabledConfigured) {
+			// Preserve the legacy runtime state for this session even if the
+			// FeatureConfig write fails. In that failure case the old field is
+			// intentionally kept so migration can be retried next launch.
+			G::Vars.viewModelAddonEnabled = *legacyViewModelAddonEnabled;
+			nlohmann::json doc = NecolaConfig::LoadConfig();
+			if(!doc.is_object()) doc = nlohmann::json::object();
+			try {
+				if(!doc.contains("ViewModelAddon")
+						|| !doc["ViewModelAddon"].is_object()) {
+					doc["ViewModelAddon"] = nlohmann::json::object();
+				}
+				doc["ViewModelAddon"]["Enabled"] = G::Vars.viewModelAddonEnabled;
+				featureSwitchPersisted = NecolaConfig::SaveConfig(doc);
+			} catch(...) {
+				featureSwitchPersisted = false;
+			}
+			if(!featureSwitchPersisted && G::Vars.viewModelAddonLog) {
+				spdlog::warn("[ViewModelAddon] Could not migrate the legacy runtime "
+					"switch to FeatureConfig.json; migration will retry next launch");
+			}
+		}
+		if(featureSwitchPersisted && viewModelAddonProfilesLoaded
+				&& !F::ViewModelAddonConfigMgr.Save() && G::Vars.viewModelAddonLog) {
+			spdlog::warn("[ViewModelAddon] Runtime switch migrated, but the legacy "
+				"field could not be removed from ViewModelAddons.json: {}",
+				F::ViewModelAddonConfigMgr.LastError());
+		}
+	}
+	F::ViewModelAddonMgr.Initialize();
 
 	{
 		F::SModify.RecvPropDataHook();
@@ -309,6 +425,41 @@ void CGlobal_ModuleEntry::Load()
 		F::CmdMgr.RegistCommand("ncl_particle_start", F::ParticleMgr.StartParticle, "start a particle");
 		F::CmdMgr.RegistCommand("ncl_particle_stop", F::ParticleMgr.StopParticle, "stop a particle");
 		F::CmdMgr.RegistCommand("necola_menu", F::MenuMgr.ToggleNecolaMenu, "toggle necola menu");
+		F::CmdMgr.RegistCommand("necola_viewmodel_addon_editor", [](int*) {
+			if(F::ViewModelAddonEditorMgr.IsActive()) return;
+			const bool restoreMenu = F::MenuMgr.IsVisible();
+			if(restoreMenu) F::MenuMgr.Toggle();
+			std::string result;
+			if(!F::ViewModelAddonEditorMgr.Open(result)) {
+				if(G::Vars.viewModelAddonLog)
+					spdlog::warn("[ViewModelAddonEditor] {}", result);
+			}
+		}, "open the Necola ViewModel addon editor");
+		F::CmdMgr.RegistCommand("necola_viewmodel_camera_offset", [](int* rawArgs) {
+			if(F::AdsMgr.IsModeCSession()) return;
+			if(!rawArgs) return;
+			const auto& args = *reinterpret_cast<const CCommand*>(rawArgs);
+			if(args.ArgC() != 4) return;
+			Vector target{};
+			for(int index = 0; index < 3; ++index) {
+				const char* text = args.Arg(index + 1);
+				if(!text || !*text) return;
+				char* end = nullptr;
+				errno = 0;
+				const float value = std::strtof(text, &end);
+				if(text == end || !end || *end != '\0' || errno == ERANGE
+						|| !std::isfinite(value)) return;
+				target[index] = value;
+			}
+			F::ViewModelCameraMgr.SetTargetOffset(target);
+		}, "move the local ViewModel camera origin by x y z over 0.2 seconds");
+		F::CmdMgr.RegistCommand("necola_viewmodel_camera_reset", [](int* rawArgs) {
+			if(F::AdsMgr.IsModeCSession()) return;
+			if(!rawArgs) return;
+			const auto& args = *reinterpret_cast<const CCommand*>(rawArgs);
+			if(args.ArgC() != 1) return;
+			F::ViewModelCameraMgr.ResetTargetOffset();
+		}, "return the local ViewModel camera origin to zero over 0.2 seconds");
 		F::CmdMgr.RegistCommand("necola_mod_next", [](int*) {
 			F::Polymorphism.NextLocalWeaponPoly();
 		}, "switch local active weapon polymorphism to next variant");
@@ -317,7 +468,51 @@ void CGlobal_ModuleEntry::Load()
 			if (G::Vars.enableAdsSupport) {
 				F::AdsMgr.OnNecolaAdsPressed();
 			}
-		}, "toggle Necola ADS");
+		}, "toggle Necola ADS when hold mode is disabled");
+		F::CmdMgr.RegistCommand("+necola_ads", [](int*) {
+			if (G::Vars.enableAdsSupport) {
+				F::AdsMgr.OnNecolaAdsPlusPressed();
+			}
+		}, "press Necola ADS: hold ADS1 when enabled, otherwise toggle");
+		F::CmdMgr.RegistCommand("-necola_ads", [](int*) {
+			F::AdsMgr.OnNecolaAdsMinusReleased();
+		}, "release a +necola_ads hold and return ADS1 to normal");
+		F::CmdMgr.RegistCommand("necola_ads_1", [](int*) {
+			F::AdsMgr.OnDirectAdsLevelPressed(F::AdsSupport::ADS_LEVEL1);
+		}, "enter, advance, or exit Necola ADS level 1");
+		F::CmdMgr.RegistCommand("necola_ads_2", [](int*) {
+			F::AdsMgr.OnDirectAdsLevelPressed(F::AdsSupport::ADS_LEVEL2);
+		}, "enter, advance, or exit Necola ADS level 2");
+		F::CmdMgr.RegistCommand("necola_ads_3", [](int*) {
+			F::AdsMgr.OnDirectAdsLevelPressed(F::AdsSupport::ADS_LEVEL3);
+		}, "enter, advance, or exit Necola ADS level 3");
+		F::CmdMgr.RegistCommand("necola_ads_4", [](int*) {
+			F::AdsMgr.OnDirectAdsLevelPressed(F::AdsSupport::ADS_LEVEL4);
+		}, "enter, advance, or exit Necola ADS level 4");
+		F::CmdMgr.RegistCommand("+necola_ads_1", [](int*) {
+			F::AdsMgr.OnDirectAdsLevelPlusPressed(F::AdsSupport::ADS_LEVEL1);
+		}, "press Necola ADS level 1 with optional hold ownership");
+		F::CmdMgr.RegistCommand("-necola_ads_1", [](int*) {
+			F::AdsMgr.OnDirectAdsLevelMinusReleased(F::AdsSupport::ADS_LEVEL1);
+		}, "release a +necola_ads_1 hold and return to normal");
+		F::CmdMgr.RegistCommand("+necola_ads_2", [](int*) {
+			F::AdsMgr.OnDirectAdsLevelPlusPressed(F::AdsSupport::ADS_LEVEL2);
+		}, "press Necola ADS level 2 with optional hold ownership");
+		F::CmdMgr.RegistCommand("-necola_ads_2", [](int*) {
+			F::AdsMgr.OnDirectAdsLevelMinusReleased(F::AdsSupport::ADS_LEVEL2);
+		}, "release a +necola_ads_2 hold and return to normal");
+		F::CmdMgr.RegistCommand("+necola_ads_3", [](int*) {
+			F::AdsMgr.OnDirectAdsLevelPlusPressed(F::AdsSupport::ADS_LEVEL3);
+		}, "press Necola ADS level 3 with optional hold ownership");
+		F::CmdMgr.RegistCommand("-necola_ads_3", [](int*) {
+			F::AdsMgr.OnDirectAdsLevelMinusReleased(F::AdsSupport::ADS_LEVEL3);
+		}, "release a +necola_ads_3 hold and return to normal");
+		F::CmdMgr.RegistCommand("+necola_ads_4", [](int*) {
+			F::AdsMgr.OnDirectAdsLevelPlusPressed(F::AdsSupport::ADS_LEVEL4);
+		}, "press Necola ADS level 4 with optional hold ownership");
+		F::CmdMgr.RegistCommand("-necola_ads_4", [](int*) {
+			F::AdsMgr.OnDirectAdsLevelMinusReleased(F::AdsSupport::ADS_LEVEL4);
+		}, "release a +necola_ads_4 hold and return to normal");
 		// necola_ads_mixed: MIXED state toggle command
 		F::CmdMgr.RegistCommand("necola_ads_mixed", [](int*) {
 			if (G::Vars.enableAdsSupport) {
@@ -336,6 +531,16 @@ void CGlobal_ModuleEntry::Load()
 				F::AdsMgr.OnAdsBackPressed();
 			}
 		}, "go back to previous ADS state");
+		F::CmdMgr.RegistCommand("necola_ads_scope_zoom_in", [](int*) {
+			if (G::Vars.enableAdsSupport) {
+				F::AdsScopeRT.AdjustZoom(1, F::AdsMgr.IsAdsActive());
+			}
+		}, "increase Necola ADS scope magnification");
+		F::CmdMgr.RegistCommand("necola_ads_scope_zoom_out", [](int*) {
+			if (G::Vars.enableAdsSupport) {
+				F::AdsScopeRT.AdjustZoom(-1, F::AdsMgr.IsAdsActive());
+			}
+		}, "decrease Necola ADS scope magnification");
 		//spdlog::info("F::CmdMgr.RegistCommand");
 	}
 	
@@ -345,13 +550,11 @@ void CGlobal_ModuleEntry::Load()
 
 void CGlobal_ModuleEntry::undo()
 {
-	// Cleanup EventListener2 registrations
-	if (G::Vars.enableDamageShower) {
-		F::DMGShower.Shutdown();
-	}
-	if (G::Vars.enableHitMarker) {
-		F::HitMarkerInstance.Shutdown();
-	}
+	F::ViewModelAddonEditorMgr.Shutdown();
+	F::ViewModelAddonMgr.Shutdown();
+	F::ViewModelCameraMgr.Shutdown();
+	// Restore compatibility material variables before render hooks disappear.
+	F::AdsScopeRT.Shutdown();
 
 	G::Hooks.undo();
 	G::InputManagerI.undo();

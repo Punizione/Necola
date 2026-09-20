@@ -2,10 +2,16 @@
 #include <fstream>
 #include <sstream>
 #include <iostream>
+#include <algorithm>
+#include <utility>
+
+
+const std::vector<int> WeaponModelsManager::EmptyAvailablePolys;
 
 
 bool WeaponModelsManager::initializeFromJson(const json& jsonData) {
 	weaponPolymorphisCount.clear();
+	clearAvailablePolys();
 	ammoModelPolyMap.clear();
 	if(jsonData.is_array()) {
 		if(!jsonData.empty()){
@@ -81,8 +87,63 @@ bool WeaponModelsManager::loadConfig(){
 
 
 
-bool WeaponModelsManager::hasPolymorphis(int weaponId) {
+bool WeaponModelsManager::hasCandidatePolymorphisms(int weaponId) const {
 	return weaponPolymorphisCount.find(weaponId) != weaponPolymorphisCount.end();
+}
+
+bool WeaponModelsManager::hasPolymorphis(int weaponId) const {
+	return !getAvailablePolys(weaponId).empty();
+}
+
+bool WeaponModelsManager::isPolyAvailable(int weaponId, int poly) const {
+	const std::vector<int>& polys = getAvailablePolys(weaponId);
+	return std::binary_search(polys.begin(), polys.end(), poly);
+}
+
+const std::vector<int>& WeaponModelsManager::getAvailablePolys(int weaponId) const {
+	auto it = availablePolysByWeapon.find(weaponId);
+	if(it != availablePolysByWeapon.end()) {
+		return it->second;
+	}
+	return EmptyAvailablePolys;
+}
+
+void WeaponModelsManager::setAvailablePolys(int weaponId, std::vector<int> polys) {
+	const auto candidateIt = weaponPolymorphisCount.find(weaponId);
+	const int candidateMax = candidateIt != weaponPolymorphisCount.end() ? candidateIt->second : 0;
+
+	polys.erase(std::remove_if(polys.begin(), polys.end(), [candidateMax](int poly) {
+		return poly < 1 || poly > candidateMax;
+	}), polys.end());
+	std::sort(polys.begin(), polys.end());
+	polys.erase(std::unique(polys.begin(), polys.end()), polys.end());
+
+	if(polys.empty()) {
+		availablePolysByWeapon.erase(weaponId);
+		return;
+	}
+	availablePolysByWeapon[weaponId] = std::move(polys);
+}
+
+void WeaponModelsManager::clearAvailablePolys() {
+	availablePolysByWeapon.clear();
+}
+
+int WeaponModelsManager::nextAvailablePoly(int weaponId, int current, bool allowDefault) const {
+	const std::vector<int>& polys = getAvailablePolys(weaponId);
+	if(polys.empty()) {
+		return 0;
+	}
+
+	if(current == 0) {
+		return polys.front();
+	}
+
+	auto next = std::upper_bound(polys.begin(), polys.end(), current);
+	if(next != polys.end()) {
+		return *next;
+	}
+	return allowDefault ? 0 : polys.front();
 }
 
 bool WeaponModelsManager::containsEntity(int entityId) {
@@ -97,44 +158,39 @@ int WeaponModelsManager::getPolyByEntityID(int entityId) {
 }
 
 int WeaponModelsManager::selectPolymorphism(int weaponId) {
-	if(hasPolymorphis(weaponId)) {
-		int maxCount = weaponPolymorphisCount[weaponId];
-		if(maxCount > 0) {
-			return rand_int(0, maxCount);
-		}
+	const std::vector<int>& polys = getAvailablePolys(weaponId);
+	if(!polys.empty()) {
+		const int selection = rand_int(0, static_cast<int>(polys.size()));
+		return selection == 0 ? 0 : polys[selection - 1];
 	}
 	return 0;
 }
 
 void WeaponModelsManager::resetChapterRandomSelections() {
 	chapterRandomSelections.clear();
-	// Pre-select a random poly for each weapon that has polymorphism
-	for(const auto& [weaponId, maxCount] : weaponPolymorphisCount) {
-		if(maxCount > 0) {
-			chapterRandomSelections[weaponId] = rand_int(0, maxCount);
-		}
+	// Pre-select from each candidate weapon's currently validated poly set.
+	for(const auto& [weaponId, unusedCandidateMax] : weaponPolymorphisCount) {
+		(void)unusedCandidateMax;
+		chapterRandomSelections[weaponId] = selectPolymorphism(weaponId);
 	}
 }
 
 int WeaponModelsManager::selectPolymorphismChapterMode(int weaponId) {
 	auto it = chapterRandomSelections.find(weaponId);
 	if(it != chapterRandomSelections.end()) {
-		return it->second;
-	}
-	// Fallback: generate and cache a selection
-	if(hasPolymorphis(weaponId)) {
-		int maxCount = weaponPolymorphisCount[weaponId];
-		if(maxCount > 0) {
-			int poly = rand_int(0, maxCount);
-			chapterRandomSelections[weaponId] = poly;
-			return poly;
+		if(it->second == 0 || isPolyAvailable(weaponId, it->second)) {
+			return it->second;
 		}
+		chapterRandomSelections.erase(it);
 	}
-	return 0;
+
+	const int poly = selectPolymorphism(weaponId);
+	chapterRandomSelections[weaponId] = poly;
+	return poly;
 }
 
 void WeaponModelsManager::updateChapterSelection(int weaponId, int poly) {
-	chapterRandomSelections[weaponId] = poly;
+	chapterRandomSelections[weaponId] = (poly == 0 || isPolyAvailable(weaponId, poly)) ? poly : 0;
 }
 
 void WeaponModelsManager::addEntity(int entityId, int poly) {
@@ -183,6 +239,7 @@ int WeaponModelsManager::getPolyIndexBySourceIndex(int modelIndex, int poly) {
 					return sourcePolymorphis[poly];
 				}
 			}
+			return sourceIndex;
 		}
 	}
 	return modelIndex;
@@ -217,6 +274,9 @@ bool WeaponModelsManager::hasPrecache(int playerEntityId, int weaponId) {
 
 
 void WeaponModelsManager::addPrecache(int playerEntityId, int weaponId, int poly ) {
+	if(poly != 0 && !isPolyAvailable(weaponId, poly)) {
+		poly = 0;
+	}
 	userPolymorphisPrecache[playerEntityId][weaponId] = poly;
 }
 

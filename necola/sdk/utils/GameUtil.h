@@ -49,7 +49,10 @@ public:
 	bool isSequenceModiferWeapon(int weaponID);
 	bool IsSequenceModifyEnabledForWeapon(int weaponID);
 	int getDefaultActivityBySequence(int weaponID, int sequence);
+	// SequenceModify and ADS intentionally maintain separate activity allowlists.
+	bool IsSequenceModifyActivity(int activity);
 	bool isNecolaActivity(int activity);
+	bool IsAdsSequenceActivity(int activity);
 	bool IsDeployActivity(int activity);
 
 

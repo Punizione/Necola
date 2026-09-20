@@ -8,7 +8,7 @@
 class CGlobal_Vars
 {
 public:
-    std::string menuVersion = "1.4_260808";
+    std::string menuVersion = "1.4.1_260920";
 
     //necola 1.0 feature
     bool openStatuStatistics = false;
@@ -43,6 +43,10 @@ public:
     bool animSequenceModify = false;
     bool ignoreShotgunSequence = false;
     bool sequenceLog = false;
+
+    // ViewModel addon diagnostics from catalog, config, menu and runtime paths.
+    bool viewModelAddonEnabled = false;
+    bool viewModelAddonLog = false;
 
     // SequenceModify per-weapon mode: 0=全局关, 1=全局开, 2=自定义
     int sequenceModifyMode = 1;
@@ -93,21 +97,61 @@ public:
     bool seqModifyEnableAdrenaline = true;
 
 
-    //necola 1.3.1 feature
-    bool enableHitMarker = false;
-    bool enableDamageShower = false;
-    
     bool enableEntityDisslvor = false;
 
     // AdsSupport feature (纯客户端动画)
     bool enableAdsSupport = false;
     bool adsLog = false;
+    // Mode C attachment-camera diagnostics, independent from general ADS logs.
+    bool adsModeCLog = false;
+    // Scope render-target and FullFrameFB compatibility diagnostics.
+    bool adsScopeLog = false;
     // ADS切换时禁用开火与换弹（过渡动画期间屏蔽+attack/+attack2/+reload）
     bool adsDisableFireDuringTransition = true;
+    // Prefer empty-magazine reload activities before ordinary reload.
+    bool adsEmptyReload = false;
     // 禁用鼠标中键（+zoom）触发ADS切换
     bool adsDisableMiddleMouseToggle = false;
     // 禁用e触发MIXED
     bool adsDisableUseToggle = false;
+    // Hold ADS mode: 0=global off, 1=global on, 2=per-weapon custom.
+    // Per-weapon switches are deliberately default-off and are read only in mode 2.
+    int adsHoldMode = 0;
+    bool adsHoldPistol = false;
+    bool adsHoldPistolDual = false;
+    bool adsHoldDeagle = false;
+    bool adsHoldUzi = false;
+    bool adsHoldMac10 = false;
+    bool adsHoldMP5 = false;
+    bool adsHoldPumpShotgun = false;
+    bool adsHoldChromeShotgun = false;
+    bool adsHoldAutoShotgun = false;
+    bool adsHoldSpas = false;
+    bool adsHoldM16A1 = false;
+    bool adsHoldScar = false;
+    bool adsHoldAK47 = false;
+    bool adsHoldSSG552 = false;
+    bool adsHoldHuntingRifle = false;
+    bool adsHoldMilitarySniper = false;
+    bool adsHoldScout = false;
+    bool adsHoldAWP = false;
+    bool adsHoldM60 = false;
+    bool adsHoldGrenadeLauncher = false;
+    // Independent lens RT. The second scene pass is still strictly on-demand.
+    bool adsScopeRenderTarget = true;
+    bool adsScopeCompatibility = true;
+    // NecolaScope RT size is a semi-hidden FeatureConfig.json knob:
+    // AdsSupport.ScopeRenderTargetSize (integer; 256/512/1024 accepted, missing
+    // or invalid → 512). Read once at entry before the native RT allocation
+    // window; never written back by SaveConfig.
+    int adsScopeRenderTargetSize = 512;
+    float adsScopeZoomMin = 1.0f;
+    float adsScopeZoomMax = 32.0f;
+    float adsScopeZoomStep = 0.5f;
+    float adsScopeZoomDefault = 2.0f;
+    bool adsScopeSaveZoom = false;
+    bool adsScopeWheelZoom = true;
+    int adsScopeRenderEveryNFrames = 1;
     // Per-weapon ADS crosshair hide: 0=全局关, 1=全局开, 2=自定义(per-weapon)
     int adsHideCrosshairMode = 0;
     // Per-weapon ADS crosshair hide toggles (only effective when mode == 2)
@@ -185,6 +229,21 @@ public:
     bool adsPreserveSwitchAWP = true;
     bool adsPreserveSwitchM60 = true;
     bool adsPreserveSwitchGrenadeLauncher = true;
+    bool adsPreserveSwitchMeleeBat = true;
+    bool adsPreserveSwitchMeleeCricketbat = true;
+    bool adsPreserveSwitchMeleeCrowbar = true;
+    bool adsPreserveSwitchMeleeGuitar = true;
+    bool adsPreserveSwitchMeleeFireaxe = true;
+    bool adsPreserveSwitchMeleePan = true;
+    bool adsPreserveSwitchMeleeGolfclub = true;
+    bool adsPreserveSwitchMeleeKatana = true;
+    bool adsPreserveSwitchMeleeKnife = true;
+    bool adsPreserveSwitchMeleeMachete = true;
+    bool adsPreserveSwitchMeleePitchfork = true;
+    bool adsPreserveSwitchMeleeShield = true;
+    bool adsPreserveSwitchMeleeShovel = true;
+    bool adsPreserveSwitchMeleeTonfa = true;
+    // Legacy aggregate setting used as the fallback when loading old configs.
     bool adsPreserveSwitchMelee = true;
 
     bool enableHeapSizeHook = false;

@@ -5,6 +5,7 @@
 #include "../InputManager/InputManager.h"
 #include "../../../sdk/utils/FeatureConfigManager.h"
 #include "../AdsSupport/AdsSupport.h"
+#include "../ViewModelAddon/ViewModelAddonEditor.h"
 
 void InspectInitiative::clearAmmoStore() {
 	G::MaxAmmoStore.Clear();
@@ -16,22 +17,30 @@ void InspectInitiative::removeAmmoStore(int entindex) {
 }
 
 void InspectInitiative::updateAmmoStore() {
-	for(auto it = G::MaxAmmoStore.store.begin(); it != G::MaxAmmoStore.store.end(); ++it) {
+	for(auto it = G::MaxAmmoStore.store.begin(); it != G::MaxAmmoStore.store.end();) {
 		int entIndex = it->first;
-		C_BaseEntity* pEntity = I::ClientEntityList->GetClientEntity(entIndex)->As<C_BaseEntity*>();
-		if( pEntity->IsBaseCombatWeapon() ) {
-			C_BaseCombatWeapon* pCombatWeapon = pEntity->MyCombatWeaponPointer();
-			if(pCombatWeapon) {
-				C_TerrorWeapon* pWeapon = pCombatWeapon->As<C_TerrorWeapon*>();
-				if(pWeapon) {
-					int currentAmmo = pWeapon->m_iClip1();
-					int maxAmmo = it->second;
-					if(currentAmmo > maxAmmo) {
-						G::MaxAmmoStore.Add(entIndex, currentAmmo);
-					}
-				}
-			}
+		auto* clientEntity = I::ClientEntityList
+			? I::ClientEntityList->GetClientEntity(entIndex) : nullptr;
+		C_BaseEntity* pEntity = clientEntity
+			? clientEntity->As<C_BaseEntity*>() : nullptr;
+		if(!pEntity || !pEntity->IsBaseCombatWeapon()) {
+			it = G::MaxAmmoStore.store.erase(it);
+			continue;
 		}
+
+		C_BaseCombatWeapon* pCombatWeapon = pEntity->MyCombatWeaponPointer();
+		C_TerrorWeapon* pWeapon = pCombatWeapon
+			? pCombatWeapon->As<C_TerrorWeapon*>() : nullptr;
+		if(!pWeapon) {
+			it = G::MaxAmmoStore.store.erase(it);
+			continue;
+		}
+
+		int currentAmmo = pWeapon->m_iClip1();
+		if(currentAmmo > it->second) {
+			it->second = currentAmmo;
+		}
+		++it;
 	}
 }
 
@@ -58,6 +67,7 @@ void InspectInitiative::bindInspectInitiative() {
 		G::InputManagerI.AddHotkey(G::Vars.inspectKey, [](){
 			if(G::Vars.openInspect)
 			{
+				if(F::ViewModelAddonEditorMgr.IsActive()) return;
 				//std::wcout <<  "start inspect event" <<  std::endl;
 				if(I::EngineClient) {
 					if(I::EngineClient->IsConnected() && I::EngineClient->IsInGame()) {
@@ -72,6 +82,14 @@ void InspectInitiative::bindInspectInitiative() {
 									//std::wcout <<  "CanPrimaryAttack["<< pWeapon->CanPrimaryAttack() <<"] CanSecondaryAttack[" << pWeapon->CanSecondaryAttack() << "]" <<  std::endl;
 									if(pWeapon->CanPrimaryAttack())
 									{
+										// Mode C never remaps weapon activities, so it cannot reach the
+										// existing ADS-inspect fallback below. Clear its camera and Scope
+										// state before any normal inspect animation is selected.
+										if(F::AdsMgr.IsModeCSession()) {
+											if(G::Vars.adsModeCLog)
+												spdlog::info("[ADS C] inspect request exits Mode C");
+											F::AdsMgr.SilentExitADS();
+										}
 										// --- ADS/MIXED inspect priority ---
 										// (ADS, MIXED): MIXED_INSPECT → INSPECT → ACT_VM_FIDGET → ITEMPICKUP
 										// (ADS, non-MIXED): INSPECT → ACT_VM_FIDGET → ITEMPICKUP

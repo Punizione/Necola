@@ -1075,8 +1075,63 @@ bool CGlobal_GameUtil::IsSequenceModifyEnabledForWeapon(int weaponID) {
 	}
 }
 
-bool CGlobal_GameUtil::isNecolaActivity(int activity) {
+bool CGlobal_GameUtil::IsSequenceModifyActivity(int activity) {
 	bool ret = false;
+	switch(activity) {
+		case ACT_VM_DEPLOY_LAYER:
+		case ACT_VM_DEPLOY_PISTOL_LAYER:
+		case ACT_VM_DEPLOY_DUAL_PISTOL_LAYER:
+		case ACT_VM_RELOAD_LAYER:
+		case ACT_VM_RELOAD_EMPTY_LAYER:
+		case ACT_VM_MELEE_LAYER:
+		case ACT_VM_RELOAD_LOOP_LAYER:
+		case ACT_VM_RELOAD_END_LAYER:
+		case ACT_VM_RELOAD_SNIPER_LAYER:
+		case ACT_VM_DEPLOY_SNIPER_LAYER:
+		case ACT_VM_MELEE_SNIPER_LAYER:
+		case ACT_VM_DRAW:
+		case ACT_VM_HITCENTER:
+		case ACT_VM_HITLEFT:
+		case ACT_VM_HITRIGHT:
+		case ACT_VM_IDLE_LOWERED:
+		case ACT_VM_DRYFIRE:
+		case ACT_VM_DRYFIRE_LEFT:
+		case ACT_VM_SECONDARYATTACK_LAYER:
+		case ACT_VM_SHOOT_LAYER:
+		case ACT_VM_DEPLOY_GASCAN:
+		case ACT_VM_MELEE_GASCAN:
+		// case ACT_VM_DEPLOY_GASCAN_LAYER:
+		// case ACT_VM_MELEE_GASCAN_LAYER:
+		case ACT_VM_PRIMARYATTACK_LAYER:
+		case ACT_VM_DEPLOY_MOLOTOV_LAYER:
+		case ACT_VM_PULLPIN_MOLOTOV_LAYER:
+		case ACT_VM_THROW_MOLOTOV_LAYER:
+		case ACT_VM_MELEE_MOLOTOV_LAYER:
+		case ACT_VM_DEPLOY_PAINPILLS_LAYER:
+		case ACT_VM_USE_PAINPILLS_LAYER:
+		case ACT_VM_MELEE_PAINPILLS_LAYER:
+		case ACT_VM_DEPLOY_PIPEBOMB_LAYER:
+		case ACT_VM_PULLPIN_PIPEBOMB_LAYER:
+		case ACT_VM_THROW_PIPEBOMB_LAYER:
+		case ACT_VM_MELEE_PIPEBOMB_LAYER:
+		case ACT_VM_SHOOT_SNIPER_LAYER:
+		case ACT_VM_CANCEL_LAYER:
+		case ACT_VM_SWINGHIT:
+		case ACT_VM_SWINGHARD:
+			ret = true;
+			break;
+	}
+	return ret;
+}
+
+// Legacy SequenceModify-facing name retained for the existing hook call sites.
+// ADS must use IsAdsSequenceActivity so additions to SequenceModify do not
+// silently expand ADS behaviour.
+bool CGlobal_GameUtil::isNecolaActivity(int activity) {
+	return IsSequenceModifyActivity(activity);
+}
+
+bool CGlobal_GameUtil::IsAdsSequenceActivity(int activity) {
 	switch(activity) {
 		case ACT_VM_DEPLOY_LAYER:
 		case ACT_VM_DEPLOY_PISTOL_LAYER:
@@ -1097,8 +1152,6 @@ bool CGlobal_GameUtil::isNecolaActivity(int activity) {
 		case ACT_VM_SHOOT_LAYER:
 		case ACT_VM_DEPLOY_GASCAN:
 		case ACT_VM_MELEE_GASCAN:
-		// case ACT_VM_DEPLOY_GASCAN_LAYER:
-		// case ACT_VM_MELEE_GASCAN_LAYER:
 		case ACT_VM_PRIMARYATTACK_LAYER:
 		case ACT_VM_DEPLOY_MOLOTOV_LAYER:
 		case ACT_VM_PULLPIN_MOLOTOV_LAYER:
@@ -1114,10 +1167,10 @@ bool CGlobal_GameUtil::isNecolaActivity(int activity) {
 		case ACT_VM_CANCEL_LAYER:
 		case ACT_VM_SWINGHIT:
 		case ACT_VM_SWINGHARD:
-			ret = true;
-			break;
+			return true;
+		default:
+			return false;
 	}
-	return ret;
 }
 
 bool CGlobal_GameUtil::IsDeployActivity(int activity) {

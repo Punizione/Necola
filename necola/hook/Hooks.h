@@ -18,13 +18,10 @@
 
 #include "Raw/BaseAnimating/BaseAnimating.h"
 #include "Raw/BaseEntity/BaseEntity.h"
+#include "Raw/BasePlayer/BasePlayer.h"
+#include "Raw/ModelRender/ModelRender.h"
 
 // #include "Raw/ActivityList/ActivityList.h"
-
-// #include "Raw/UTIL/UTIL.h"
-
-#include "Feature/HitMarker/HitMarker.h"
-
 
 // #include "Raw/ConVarProxy/ConVarProxy.h"
 

@@ -13,23 +13,27 @@ public:
 
 	// IMDLCache
 	DWORD m_dwGetStudioHdr = 0x0;
+	DWORD m_dwReadStudioHdr = 0x0;
 	DWORD m_dwGetModelName = 0x0;
 	DWORD m_dwLoadData = 0x0;
 
 	// C_BaseEntity
 	//DWORD m_dwSetModelIndex = 0x0;
 	DWORD m_dwSetModel = 0x0;
+	DWORD m_dwSetModelPointer = 0x0;
+	// Retail C_BaseEntity local-transform helpers used by client-created entities.
+	DWORD m_dwSetLocalOrigin = 0x0;
+	DWORD m_dwSetLocalAngles = 0x0;
 	//DWORD m_dwGetModel = 0x0;
+
+	// C_BasePlayer
+	DWORD m_dwCalcViewModelView = 0x0;
 
 	DWORD m_dwSetParents = 0x0;
 	DWORD m_dwMakeTracer = 0x0;
 	
 	DWORD m_dwCBaseEntityFireBullets = 0x0;
 	DWORD m_dwTraceAttack = 0x0;
-
-	// UTIL_Tracer — engine tracer dispatch (client.dll).
-	// Pattern signature intentionally left empty — to be filled after binary analysis.
-	DWORD m_dwUTILTracer = 0x0;
 
 	//C_BaseCombatWeapon
 	DWORD m_dwGetWpnData = 0x0;
@@ -127,6 +131,11 @@ public:
 	// Searches model sequences by label string and activity name string.
 	// Signature to be filled later.
 	DWORD m_dwLookupSequence = 0x0;
+
+	// Retail-only construction path for C_ViewmodelAttachmentModel. The concrete
+	// object size is owned by the bridge; feature code must not allocate it with new.
+	DWORD m_dwClientEntityAllocate = 0x0;
+	DWORD m_dwViewmodelAttachmentModelConstructor = 0x0;
 
 
 	DWORD m_dwInternalModInit = 0x0;

@@ -7,9 +7,10 @@ using namespace Hooks;
 void CGlobal_Hooks::Init()
 {
 	const MH_STATUS MH_INIT_STATUS = MH_Initialize();
+	bool viewModelCameraHookCreated = false;
 
-
-	if (MH_INIT_STATUS == MH_STATUS::MH_OK)
+	if (MH_INIT_STATUS == MH_STATUS::MH_OK
+		|| MH_INIT_STATUS == MH_STATUS::MH_ERROR_ALREADY_INITIALIZED)
 	{
 		ClientMode::Init();
 		GameEventManager::Init();
@@ -23,7 +24,8 @@ void CGlobal_Hooks::Init()
 		ParticleSystemMgr::Init();
 		BaseAnimating::Init();
 		BaseEntity::Init();
-		// UTIL::Init(); // UTIL_Tracer hook已禁用：vecStart在第一人称视角下不控制粒子起始点
+		viewModelCameraHookCreated = BasePlayer::Init();
+		ModelRender::Init();
 		
 		EngineSound::Init();
 		// ActivityList::Init();
@@ -38,7 +40,10 @@ void CGlobal_Hooks::Init()
 
 		
 	}
-	MH_EnableHook(MH_ALL_HOOKS);
+	const MH_STATUS MH_ENABLE_STATUS = MH_EnableHook(MH_ALL_HOOKS);
+	BasePlayer::SetEnabled(viewModelCameraHookCreated
+		&& (MH_ENABLE_STATUS == MH_STATUS::MH_OK
+			|| MH_ENABLE_STATUS == MH_STATUS::MH_ERROR_ENABLED));
 
 }
 

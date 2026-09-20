@@ -73,6 +73,7 @@ namespace F {
 		// the correct sequence — preventing STALE-SKIP from blocking the new action.
 		int insideSetIdealActivityPickedAct = -1;
 		int insideSetIdealActivityPickedSeq = -1;
+		bool insideSetIdealActivityPickedByNecola = false;
 
 		// Track the last animation parity value that we processed and the
 		// sequence we chose for it.  HookedAnimationParity fires multiple times
@@ -106,6 +107,13 @@ namespace F {
 		// deploy sequence for the new weapon.
 		int lastRawServerLayerSeq = -1;
 
+		// Preserve restore needs the same raw value but must not consume a value
+		// written by another player's viewmodel. These fields bind the latest
+		// local raw layer sequence to its serial-aware viewmodel identity.
+		int lastLocalRawServerLayerSeq = -1;
+		int lastLocalRawServerLayerViewModelEntIdx = -1;
+		CBaseHandle lastLocalRawServerLayerViewModelHandle{};
+
 		// Frame counter for weapon-change coordination between hooks.
 		// Set by HookedLayerSequence (or HookedAnimationParity, whichever detects
 		// the change first) when a weapon entity switch is detected.
@@ -134,10 +142,59 @@ namespace F {
 		bool layerSeqChangedInThisUpdate = false;
 		int  layerSeqChangedFrame = -1;
 
+		// ADS parity coordination is identity-bound because RecvProxy hooks also run
+		// for other players' viewmodels. A process-global frame flag can otherwise
+		// make the local HAP/HNSP consume a layer choice written by a remote entity.
+		int adsLayerHandledFrame = -1;
+		int adsLayerHandledViewModelEntIdx = -1;
+		CBaseHandle adsLayerHandledViewModelHandle{};
+
+		// Preserve-ADS restore coordination.  A weapon-switch deploy can be seen by
+		// all three viewmodel recv proxies.  Once the preserve path has selected a
+		// sequence, later parity proxies must not treat the same deploy as a missing
+		// ADS animation and call SilentExitADS.
+		bool preserveRestoreInThisUpdate = false;
+		int  preserveRestoreFrame = -1;
+		int  preserveRestoreServerSequence = -1;
+		int  preserveRestoreSequence = -1;
+
+		// Diagnostic-only state for analysing melee sequence fairness.  These fields
+		// never participate in sequence selection; they only correlate one genuine
+		// draw with the RecvProxy cache reuses that follow it.  Logging is gated by
+		// the existing SequenceLog setting.
+		int meleeRngDrawId = 0;
+		int meleeRngLastWeaponEntIdx = -1;
+		int meleeRngLastActivity = -1;
+		int meleeRngLastSequence = -1;
+		float meleeRngLastDrawTime = 0.0f;
+		int meleeRngLastDebounceDrawId = -1;
+		int meleeRngLastDebounceIncomingSeq = -1;
+		int meleeRngLastDebounceCachedSeq = -1;
+		const char* meleeRngLastDebounceSource = nullptr;
+
 		// Returns true when sequence randomization should be skipped for this
 		// weapon/activity combination. Exposed so BaseAnimating.cpp can use it from
 		// SelectWeightedSequence::Detour.
 		static bool ShouldSkipActivity(int weaponID, int act);
+
+		// Activities whose equal-weight variant fairness is handled by Necola's RNG.
+		// Kept narrow so fire/reload/deploy paths retain their existing engine logic.
+		static inline bool IsMeleeRandomActivity(int activity) {
+			return activity == ACT_VM_SECONDARYATTACK_LAYER
+				|| activity == ACT_VM_SECONDARYATTACK_DUAL_PISTOL_LAYER
+				|| activity == ACT_VM_MELEE_LAYER
+				|| activity == ACT_VM_MELEE_SNIPER_LAYER
+				|| activity == ACT_VM_HITCENTER
+				|| activity == ACT_VM_HITCENTER2
+				|| activity == ACT_VM_HITLEFT
+				|| activity == ACT_VM_HITLEFT2
+				|| activity == ACT_VM_HITRIGHT
+				|| activity == ACT_VM_HITRIGHT2
+				|| activity == ACT_VM_SWINGHARD
+				|| activity == ACT_VM_SWINGMISS
+				|| activity == ACT_VM_SWINGHIT
+				|| activity == ACT_VM_SWINGHARD_LAYER;
+		}
 
 		// Returns true for reload and melee/shove activities.
 		// Exposed so BaseCombatWeapon.cpp can use it from SetIdealActivity::Detour
@@ -149,6 +206,18 @@ namespace F {
 		// fresh picks for a subsequent same-activity action.
 		static constexpr float kDebounceWindow = 0.15f;
 
+		// A local selection is action-scoped.  Prediction can briefly rewind curtime,
+		// so a small negative age is valid; anything outside this window belongs to a
+		// different action and must not be reused by a new animation parity.
+		inline bool CanReuseLocalChoice(int act, int weaponEntIdx, float currentTime) const {
+			if (!locallyApplied || locallyChosenSeq == -1 || locallyChosenAct != act
+					|| locallyChosenWeaponEntIdx != weaponEntIdx) {
+				return false;
+			}
+			const float age = currentTime - lastPickTime;
+			return age >= -kDebounceWindow && age < kDebounceWindow;
+		}
+
 		// Record a locally pre-chosen sequence so that the RecvProxy hooks can use
 		// LOCAL-REUSE instead of picking a fresh random when the server confirms the
 		// action.  Invalidates all caches to prevent a stale entry from the previous
@@ -156,6 +225,23 @@ namespace F {
 		// Call after SendViewModelAnim / SWS ADS redirect / SelectRandomSequence picks.
 		// Returns immediately (no-op) when the same act+seq was recorded within kDebounceWindow.
 		void RecordLocalChoice(int seq, int act, int weaponEntIdx, float currentTime);
+		void ResetAdsParityCoordination();
+
+		// Behaviour-neutral diagnostics for the melee probability investigation.
+		// DRAW increments drawId and prints the runtime model plus all same-activity
+		// candidates and their compiled actweight. REUSE and DEBOUNCE reference the
+		// latest drawId so a test log can distinguish independent draws from cache use.
+		void TraceMeleeRngDraw(C_BaseAnimating* anim, int weaponEntIdx, int weaponID,
+			int activity, int selectedSeq, const char* source, int serverSeq = -1, int parity = -1);
+		void TraceMeleeRngReuse(C_BaseAnimating* anim, int weaponEntIdx, int weaponID,
+			int activity, int selectedSeq, const char* source, int serverSeq = -1, int parity = -1);
+		void TraceMeleeRngDebounce(C_BaseAnimating* anim, int weaponEntIdx, int weaponID,
+			int activity, int incomingSeq, int cachedSeq, const char* source);
+
+		// Invalidate model-dependent picks after ModPoly changes the local viewmodel
+		// model.  The server activity remains valid, but cached sequence indices may
+		// refer to the previous model's sequence table.
+		void InvalidateModelCaches();
 
 		void init();
 	};

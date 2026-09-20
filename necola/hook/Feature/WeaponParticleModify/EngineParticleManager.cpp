@@ -2,7 +2,50 @@
 #include "../../Vars.h"
 #include <string>
 #include <cstring>
+#include <cstdint>
+#include <windows.h>
 #include <spdlog/spdlog.h>
+
+namespace {
+
+// Retail x86 C_BaseAnimating stores its embedded CParticleProperty at +0x2A8.
+// Keep this ABI fact next to the guarded call sites instead of scattering raw
+// pointer arithmetic through the feature.
+constexpr std::uintptr_t RETAIL_PARTICLE_PROPERTY_OFFSET = 0x2A8;
+
+bool IsExecutableClientAddress(std::uintptr_t address) {
+	if(!address) return false;
+	const HMODULE client = GetModuleHandleA("client.dll");
+	if(!client) return false;
+	MEMORY_BASIC_INFORMATION memory{};
+	if(!VirtualQuery(reinterpret_cast<const void*>(address), &memory, sizeof(memory)))
+		return false;
+	if(memory.State != MEM_COMMIT || memory.AllocationBase != client
+			|| (memory.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return false;
+	switch(memory.Protect & 0xff) {
+		case PAGE_EXECUTE:
+		case PAGE_EXECUTE_READ:
+		case PAGE_EXECUTE_READWRITE:
+		case PAGE_EXECUTE_WRITECOPY:
+			return true;
+		default:
+			return false;
+	}
+}
+
+void* GetRetailParticleProperty(C_BaseAnimating* animating) {
+	if(!animating) return nullptr;
+	const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(animating)
+		+ RETAIL_PARTICLE_PROPERTY_OFFSET;
+	MEMORY_BASIC_INFORMATION memory{};
+	if(!VirtualQuery(reinterpret_cast<const void*>(address), &memory, sizeof(memory)))
+		return nullptr;
+	if(memory.State != MEM_COMMIT
+			|| (memory.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return nullptr;
+	return reinterpret_cast<void*>(address);
+}
+
+} // namespace
 
 void EngineParticleManager::clear() {
 	G::Particle.clear();
@@ -119,15 +162,21 @@ void EngineParticleManager::SaveConfig() {
 }
 
 bool EngineParticleManager::CreateCustomParticle(C_BaseAnimating* pAnimating, const char* pName, int iAttachType, int iAttachment) {
-	void* pEffect = ParticlePropCreate((void*)((DWORD)pAnimating + 0x2A8), pName, iAttachType, iAttachment, 0, 0, 0, 0);
+	void* particleProperty = GetRetailParticleProperty(pAnimating);
+	if(!particleProperty || !pName || !*pName) return false;
+	void* pEffect = ParticlePropCreate(particleProperty, pName,
+		iAttachType, iAttachment, 0, 0, 0, 0);
 	return pEffect!= 0;
 }
 
 void EngineParticleManager::StopCustomParticle(C_BaseAnimating* pAnimating, const char* pName) {
-	ParticlePropStop((void*)((DWORD)pAnimating + 0x2A8), pName, false, -1);
+	void* particleProperty = GetRetailParticleProperty(pAnimating);
+	if(!particleProperty || !pName || !*pName) return;
+	ParticlePropStop(particleProperty, pName, false, -1);
 }
 
 void EngineParticleManager::CreateFreeParticle(const char* pName, Vector& vector, Vector& qAngle) {
+	if(!pName || !*pName) return;
 	// spdlog::error("[CreateFreeParticle]pName [{}] ", pName);
 	DispatchParticleEffectOffset(pName, (int*)&vector, (int*)&qAngle, 2, 0 ,0 );
 }
@@ -149,15 +198,27 @@ void EngineParticleManager::GetParticleManifest(int* list, const char* filename)
 }
 
 void* EngineParticleManager::ParticlePropCreate(void* pEntity, const char* pszParticleName, int iAttachType, int iAttachmentPoint, int vector1, int vector2, int vector3, int vecOffsetMatrix) {
+	if(!pEntity || !pszParticleName
+			|| !IsExecutableClientAddress(U::Offsets.m_dwParticlePropCreate)) {
+		return nullptr;
+	}
 	return reinterpret_cast<void*(__thiscall*)(void* , const char*, int, int, int, int, int, int)>(U::Offsets.m_dwParticlePropCreate)(pEntity, pszParticleName, iAttachType, iAttachmentPoint, vector1, vector2, vector3, vecOffsetMatrix);
 }
 
 
 void EngineParticleManager::ParticlePropStop(void* pEntity, const char *pszEffectName, bool bForceRemoveInstantly, int nSplitScreenPlayerSlot) {
+	if(!pEntity || !pszEffectName
+			|| !IsExecutableClientAddress(U::Offsets.m_dwParticlePropStop)) {
+		return;
+	}
 	return reinterpret_cast<void(__thiscall*)(void* ,const char*, bool, int)>(U::Offsets.m_dwParticlePropStop)(pEntity, pszEffectName, bForceRemoveInstantly, nSplitScreenPlayerSlot);
 }
 
 void EngineParticleManager::DispatchParticleEffectOffset(const char* prticleName, int* pVector, int* pQAngle, int attachemntType, int pEntity, int a6) {
+	if(!prticleName || !pVector || !pQAngle
+			|| !IsExecutableClientAddress(U::Offsets.m_dwDispatchParticleEffect3)) {
+		return;
+	}
 	return reinterpret_cast<void(__cdecl*)(const char*, int*, int*, int, int, int)>(U::Offsets.m_dwDispatchParticleEffect3)(prticleName, pVector, pQAngle, attachemntType, pEntity, a6);
 }
 

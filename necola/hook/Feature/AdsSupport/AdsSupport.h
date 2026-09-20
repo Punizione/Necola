@@ -1,5 +1,8 @@
 #pragma once
 #include "../../../sdk/SDK.h"
+#include "../ViewModelAddon/ViewModelAddonManager.h"
+
+#include <vector>
 
 namespace F {
 
@@ -13,6 +16,21 @@ public:
         ADS_LEVEL4 = 4
     };
 
+    enum class AdsRuntimeMode {
+        None,
+        ModeASequence,
+        ModeBBodygroup,
+        ModeCAddonCamera
+    };
+
+    enum class AdsModeCPhase {
+        None,
+        Calibrating,
+        Entering,
+        Active,
+        Exiting
+    };
+
     // Per-weapon scope mode: 0=disabled, 1=ADS only, 2=mixed
     enum ScopeMode {
         SCOPE_DISABLED = 0,
@@ -21,12 +39,30 @@ public:
     };
 
     void Init();
+    void OnLevelInit();
+    void OnLevelShutdown();
 
-    // +zoom（由 BaseClient IN_KeyEvent 触发）
-    void OnZoomPressed();
+    // +zoom（由 BaseClient IN_KeyEvent 触发）。返回true表示Necola取得
+    // raw key所有权，调用方必须同时消费本次press与后续matching release。
+    bool OnZoomPressed(int keyNum);
+    bool OnZoomReleased(int keyNum);
 
-    // necola_ads command handler（混合模式下由自定义指令触发）
+    // necola_ads keeps the existing click-toggle behavior when hold is disabled.
     void OnNecolaAdsPressed();
+    // Engine-standard +/- command pair. Press delegates to the current weapon's
+    // hold policy; release owns only a hold started by +necola_ads.
+    void OnNecolaAdsPlusPressed();
+    void OnNecolaAdsMinusReleased();
+    // Direct ADS-level commands. Plain commands use the approved click-state
+    // matrix; +/- pairs add matching Hold behavior for ADS1 through ADS4.
+    void OnDirectAdsLevelPressed(AdsState target);
+    void OnDirectAdsLevelPlusPressed(AdsState target);
+    void OnDirectAdsLevelMinusReleased(AdsState target);
+    // Raw input edges used by native middle-mouse integration.
+    bool OnNecolaAdsHoldPressed(int keyNum);
+    void OnNecolaAdsHoldReleased();
+    void OnHoldAdsConfigurationChanged();
+    void OnHoldAdsWeaponConfigurationChanged(int weaponId);
 
     // necola_ads_mixed command handler（MIXED状态切换）
     void OnMixedPressed();
@@ -41,17 +77,57 @@ public:
     void ForceExitADS();
     // 静默退出ADS（不播放过渡动画，记录prev供necola_ads_back使用）
     void SilentExitADS();
+    // 静默退出ADS但保留MIXED（mode B 专用：MIXED 态缺 ADS 动作时降级到 MIXED0，
+    // 不清 bodygroup 缓存，MIXED 视觉值保持）
+    void SilentExitAdsKeepMixed();
     // 静默退出MIXED（不播放过渡动画；savePrev=false时跳过prev记录，由SilentExitADS内部调用使用）
     void SilentExitMixed(bool savePrev = true);
 
     // 每帧更新：在FRAME_RENDER_START中直接写入m_nSequence和检查过渡状态。
     void FrameUpdate();
 
+    // Called from the retail CalcViewModelView hook. Mode C calibrates one
+    // identity-bound local pose, then applies it only to ViewModel inputs.
+    void AdjustModeCViewModelCamera(C_BasePlayer* player,
+        const Vector& originalEyeOrigin, const Vector& originalEyeAngles,
+        Vector& adjustedEyeOrigin, Vector& adjustedEyeAngles);
+
+    // Observe local/server-confirmed activities without replacing them.
+    void ObserveModeCWeaponActivity(C_TerrorWeapon* weapon, int activity);
+
+    // Attachment session teardown invalidates the identity behind Mode C.
+    void OnScopeAddonRuntimeCleared();
+
     // 公开接口
     int GetAdsLevel() const { return m_adsState; }
-    bool IsAdsActive() const { return m_adsState != ADS_NONE; }
+    bool IsAdsActive() const {
+        if (m_runtimeMode == AdsRuntimeMode::ModeCAddonCamera) {
+            return m_modeCPhase == AdsModeCPhase::Calibrating
+                || m_modeCPhase == AdsModeCPhase::Entering
+                || m_modeCPhase == AdsModeCPhase::Active;
+        }
+        return m_adsState != ADS_NONE;
+    }
     bool IsMixedActive() const { return m_isMixed; }
-    bool NeedsRemapping() const { return m_adsState != ADS_NONE || m_isMixed; }
+    bool NeedsRemapping() const {
+        return ((m_runtimeMode == AdsRuntimeMode::ModeASequence
+                || m_runtimeMode == AdsRuntimeMode::ModeBBodygroup)
+            && m_adsState != ADS_NONE) || m_isMixed;
+    }
+    AdsRuntimeMode GetRuntimeMode() const { return m_runtimeMode; }
+    // True when the current weapon model provides MIXED enter/exit transitions but
+    // no MIXED-state idle/fire/reload activities (Mode B bodygroup asset).
+    bool IsModeBAsset() const { return m_isModeBAsset; }
+    // Session runtime mode for the current asset class: mode B assets run the
+    // Mode A sequence pipeline with fallbacks but are tagged ModeBBodygroup.
+    AdsRuntimeMode SessionRuntimeMode() const {
+        return IsModeBAsset() ? AdsRuntimeMode::ModeBBodygroup
+                              : AdsRuntimeMode::ModeASequence;
+    }
+    AdsModeCPhase GetModeCPhase() const { return m_modeCPhase; }
+    bool IsModeCSession() const {
+        return m_runtimeMode == AdsRuntimeMode::ModeCAddonCamera;
+    }
     int GetCachedWeaponEntIdx() const { return m_cachedWeaponEntIdx; }
     bool GetCachedIsDualPistol() const { return m_cachedIsDualPistol; }
 
@@ -72,6 +148,10 @@ public:
 
     // Check if ADS is enabled for the specified weapon (per-weapon ADS enable setting)
     bool IsWeaponAdsEnabled(int weaponId) const;
+    bool IsHoldAdsEnabledForWeapon(int weaponId) const;
+    bool ShouldUseHoldAdsForCurrentWeapon() const;
+    bool IsHoldAdsKeyDown() const { return m_holdAdsKeyDown; }
+    int GetHoldAdsKeyNum() const { return m_holdAdsKeyNum; }
 
     // 切换时保留ADS状态 (preserve ADS state when switching weapons)
     // True when the preserve feature is enabled for this weapon
@@ -83,12 +163,17 @@ public:
     // switch-back can restore the state.
     void SavePreservedAdsForCachedWeapon();
 
+    // A deploy recv update can arrive before the active weapon, viewmodel weapon
+    // handle and ModPoly model fields converge. Preserve that one-shot restore
+    // intent so FrameUpdate can consume it after the existing model sync.
+    void QueuePendingPreservedAdsRestore(C_BaseViewModel* viewModel,
+        int serverSequence, const char* source, bool authoritativeSequence);
 
     // Restore the preserved ADS state when a deploy/draw server activity is received
     // for the current weapon.  Returns the ADS-remapped deploy sequence to apply,
     // or -1 when no restore should happen (feature disabled / no match / no ADS
     // animation available).  Caller applies the returned sequence.
-    int TryRestorePreservedAdsOnDeploy(C_BaseViewModel* viewModel, int serverAct);
+    int TryRestorePreservedAdsOnDeploy(C_BaseViewModel* viewModel, int serverSequence, int serverAct);
 
     // Map a Necola custom activity enum value (>= 2001) to its name string.
     // Returns nullptr for unknown or engine-native activities.
@@ -117,30 +202,62 @@ public:
     // Check if crosshair should be hidden for the current ADS weapon based on per-weapon settings
     bool ShouldHideCrosshair() const;
 
-    // 供MakeTracer修正弹道起始点：在触发原始MakeTracer前调用SetSequence(adsIdleSeq)，
-    // 使UTIL_Tracer内部的GetAttachment触发正确ADS骨骼重算，返回正确的ADS枪口位置。
-    // HasCachedMuzzle/GetCachedMuzzle保留用于调试，实际修正路径走MakeTracer::Detour。
-    bool HasCachedMuzzle() const { return m_hasCachedMuzzle; }
-    const Vector& GetCachedMuzzle() const { return m_cachedAdsViewModelMuzzle; }
     int GetAdsIdleSeq() const;
     int GetMixedIdleSeq() const;
 
     //use for Mod poly
     void ClearCache();
 
+    // Invalidate model-dependent ADS/MIXED sequence caches after ModPoly changes
+    // the local viewmodel model index.  Re-querying is deferred to ADS/MIXED input.
+    void OnViewModelModelChanged(C_BaseViewModel* viewModel);
+
 private:
+    static constexpr int HOLD_ADS_COMMAND_KEY = -2;
+    static constexpr int DIRECT_ADS_HOLD_KEY_BASE = -10;
+
+    void ResetLevelTransientState(const char* reason);
+    bool PerformDirectAdsLevel(AdsState target, bool holdOnlyFromNormal = false);
+
     AdsState m_adsState = ADS_NONE;
+    AdsRuntimeMode m_runtimeMode = AdsRuntimeMode::None;
+    // Asset classification cached by CacheMixedAnimations: an asset with MIXED
+    // transitions but no MIXED-state acts is Mode B (bodygroup-driven visuals).
+    bool m_isModeBAsset = false;
+    AdsModeCPhase m_modeCPhase = AdsModeCPhase::None;
     bool m_isMixed = false;
+
+    ViewModelScopeAddonPose m_modeCPoseIdentity{};
+    CBaseHandle m_modeCWeaponHandle{};
+    F::ViewModelCameraPose m_modeCLockedTargetPose{};
+    bool m_modeCHasLockedTarget = false;
+    // False before the first Mode C camera callback (controller values retain
+    // diagnostic world-space meaning); true after the one-time local rebase.
+    bool m_modeCControllerUsesViewSpace = false;
+    struct ModeCPreserveBlock {
+        CBaseHandle weaponHandle{};
+        int weaponEntityIndex = -1;
+        int weaponId = -1;
+        const C_TerrorWeapon* weaponEntity = nullptr;
+    };
+    std::vector<ModeCPreserveBlock> m_modeCPreserveBlocks;
 
     // Transition flags: mutual exclusion between ADS and MIXED transitions
     bool m_isAdsTransitioning = false;
     bool m_isMixedTransitioning = false;
     float m_adsTransitionEndTime = 0.0f;
     float m_mixedTransitionEndTime = 0.0f;
+    bool m_holdAdsKeyDown = false;
+    bool m_holdAdsEngaged = false;
+    int m_holdAdsKeyNum = -1;
+    int m_holdAdsWeaponEntIndex = -1;
+    int m_consumedZoomKeyNum = -1;
 
     int m_cachedWeaponEntIdx = -1;
     int m_cachedWeaponId = -1;
     bool m_cachedIsDualPistol = false;
+    int m_cachedViewModelModelIndex = -1;
+    bool m_adsAnimationCacheInvalidated = false;
     bool m_hasAds1 = false;
     bool m_hasAds2 = false;
     bool m_hasAds3 = false;
@@ -194,9 +311,26 @@ private:
     void CacheAdsAnimations(C_BaseViewModel* viewModel);
     void CacheMixedAnimations(C_BaseViewModel* viewModel);
     void SetStateWithTransition(C_BaseViewModel* viewModel, C_TerrorWeapon* weapon, AdsState from, AdsState to);
+    bool TryBeginModeC(C_BaseViewModel* viewModel, C_TerrorWeapon* weapon,
+        const ViewModelScopeAddonPose& pose);
+    void BeginModeCExit();
+    void ResetModeCImmediate(const char* reason = nullptr);
+    void FinishModeCExit();
+    bool ModeCPoseIdentityMatches(const ViewModelScopeAddonPose& pose) const;
+    bool ValidateModeCSession(C_BasePlayer* local, C_BaseViewModel*& viewModel,
+        C_TerrorWeapon*& weapon);
+    bool ModeCWeaponIdentityMatches(C_TerrorWeapon* weapon) const;
+    bool IsModeCReloadOrShoveActivity(C_TerrorWeapon* weapon,
+        int activity) const;
+    bool ModeCPreserveBlockMatches(const ModeCPreserveBlock& block,
+        C_TerrorWeapon* weapon, int weaponId) const;
+    bool IsModeCPreserveBlocked(C_TerrorWeapon* weapon, int weaponId) const;
+    void AddModeCPreserveBlock(C_TerrorWeapon* weapon, int weaponId);
+    void RemoveModeCPreserveBlock(C_TerrorWeapon* weapon, int weaponId);
 
     // 核心ADS状态切换逻辑（OnZoomPressed和OnNecolaAdsPressed共用）
     void PerformAdsToggle();
+    bool PerformHoldAdsEnter();
     // 核心MIXED状态切换逻辑
     void PerformMixedToggle();
     // 核心ADS回退逻辑（OnAdsBackPressed使用）
@@ -211,13 +345,6 @@ private:
     AdsState m_prevAdsState = ADS_NONE;
     bool m_prevIsMixed = false;
 
-    // 渲染帧枪口位置缓存：在FrameUpdate（FRAME_RENDER_START路径）写入ADS序列后立即读取
-    // viewModel的attach_muzzle附件坐标。供UTIL_Tracer在预测阶段用来覆盖vecStart，
-    // 修正因预测骨骼缓存未更新导致的弹道起始点偏移。
-    // 在SilentExitADS/SilentExitMixed时清除，防止退出ADS后继续使用旧位置。
-    Vector m_cachedAdsViewModelMuzzle = {};
-    bool m_hasCachedMuzzle = false;
-
     // Preserve-on-switch slot: stores the last ADS state a weapon was left in,
     // keyed by weapon type + entIndex.  One slot for the primary slot and one for
     // the secondary slot (pistol/melee).
@@ -230,11 +357,28 @@ private:
     PreserveSlot m_preservePrimary;
     PreserveSlot m_preserveSecondary;
 
+    static constexpr float PENDING_PRESERVE_RESTORE_TIMEOUT = 1.0f;
+    struct PendingPreserveRestore {
+        bool active = false;
+        CBaseHandle weaponHandle{};
+        CBaseHandle viewModelHandle{};
+        int weaponEntityIndex = -1;
+        int weaponId = -1;
+        int viewModelEntityIndex = -1;
+        int serverSequence = -1;
+        bool authoritativeSequence = false;
+        float expiresAt = 0.0f;
+    };
+    PendingPreserveRestore m_pendingPreserveRestore;
+
     bool IsPrimarySlotWeapon(int weaponId) const;
     PreserveSlot& GetPreserveSlotForWeaponId(int weaponId);
     const PreserveSlot& GetPreserveSlotForWeaponId(int weaponId) const;
     // Save {m_adsState, m_isMixed, current weapon} to the current weapon's slot.
     void UpdatePreserveSlotForCurrentWeapon();
+    bool ProcessPendingPreservedAdsRestore(C_BaseViewModel* viewModel,
+        C_TerrorWeapon* weapon);
+    void ClearPendingPreservedAdsRestore(const char* reason = nullptr);
 
     // Restore m_nLayerSequence to the server's normal (non-ADS) sequence and
     // invalidate SequenceModify caches.  Called when exiting ADS to prevent

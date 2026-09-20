@@ -33,7 +33,11 @@ private:
 
 public:
 	virtual void					ComputeTranslucencyType(model_t const* unk1, int unk2, int unk3) = 0;
+	// VModelInfoClient004 retail slot 17 only counts materials for mod_brush.
+	// It returns 0 for mod_studio; studio callers must use the resident
+	// studiohdr_t::numtextures as the capacity passed to slot 18.
 	virtual int						GetModelMaterialCount(const model_t* model) const = 0;
+	// VModelInfoClient004 retail slot 18 supports both mod_brush and mod_studio.
 	virtual void					GetModelMaterials(const model_t* model, int count, IMaterial** ppMaterial) = 0;
 	virtual bool					IsModelVertexLit(const model_t* model) const = 0;
 	virtual const char*				GetModelKeyValueText(const model_t* model) = 0;
@@ -46,6 +50,8 @@ public:
 	virtual void					GetModelMaterialColorAndLighting(const model_t* model, Vector const& origin, Vector const& angles, trace_t* pTrace, Vector& lighting, Vector& matColor) = 0;
 	virtual void					GetIlluminationPoint(const model_t* model, IClientRenderable* pRenderable, Vector const& origin, Vector const& angles, Vector* pLightingCenter) = 0;
 	virtual int						GetModelContents(int modelIndex) const = 0;
+	// VModelInfoClient004 retail slot 30. For mod_studio this resolves the
+	// model-cache handle and returns the raw studiohdr_t; other types return null.
 	virtual studiohdr_t*			GetStudiomodel(const model_t* mod) = 0;
 	virtual int						GetModelSpriteWidth(const model_t* model) const = 0;
 	virtual int						GetModelSpriteHeight(const model_t* model) const = 0;
@@ -57,7 +63,10 @@ public:
 	virtual int						GetAutoplayList(const studiohdr_t* pStudioHdr, unsigned short** pAutoplayList) const = 0;
 	virtual CPhysCollide*			GetCollideForVirtualTerrain(int index) = 0;
 	virtual bool					IsUsingFBTexture(const model_t* model, int nSkin, int nBody, void* pClientRenderable) const = 0;
+	// VModelInfoClient004 retail slot 41.
 	virtual const model_t*			FindOrLoadModel(const char* name) const = 0;
+	// VModelInfoClient004 retail slot 42. The interface intentionally has no
+	// GetViewScreenFadeRange entry before the two Compute* methods.
 	virtual MDLHandle_t				GetCacheHandle(const model_t* model) const = 0;
 	virtual int						GetBrushModelPlaneCount(const model_t* model) const = 0;
 	virtual void					GetBrushModelPlane(const model_t* model, int nIndex, cplane_t& plane, Vector* pOrigin) const = 0;
