@@ -27,6 +27,9 @@ namespace ViewModelAddonFixedPoseResolver {
 int FindFirstSequenceForActivity(C_BaseAnimating* entity,
 	const studiohdr_t* header, int activity);
 
+int ResolvePreviewIdleSequence(C_BaseAnimating* entity,
+	const studiohdr_t* header, const char** source = nullptr);
+
 int FindCameraBone(const studiohdr_t* header);
 
 bool Capture(const model_t* model, int skin, int body,

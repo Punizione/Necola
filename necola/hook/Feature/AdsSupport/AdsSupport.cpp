@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <spdlog/spdlog.h>
+#include <string>
 #include <unordered_map>
 
 namespace F {
@@ -44,31 +45,67 @@ static void LogSequenceLookupContext(C_BaseAnimating* pAnim, int activity, int s
 
     int modelIndex = -1;
     const char* modelName = "<none>";
-    int numLocalSequences = -1;
+    int rawNumLocalSequences = -1;
     int resolvedActivity = -1;
-    bool sequenceInRange = false;
+    bool sequenceInRawLocalRange = false;
     if (pAnim) {
         modelIndex = pAnim->m_nModelIndex();
         const model_t* model = pAnim->GetModel();
         if (model && I::ModelInfo) {
             modelName = I::ModelInfo->GetModelName(model);
             const studiohdr_t* studio = I::ModelInfo->GetStudiomodel(model);
-            if (studio) numLocalSequences = studio->numlocalseq;
+            if (studio) rawNumLocalSequences = studio->numlocalseq;
         }
-        sequenceInRange = sequence >= 0
-            && numLocalSequences >= 0
-            && sequence < numLocalSequences;
-        if (sequenceInRange) {
+        sequenceInRawLocalRange = sequence >= 0
+            && rawNumLocalSequences >= 0
+            && sequence < rawNumLocalSequences;
+        if (sequenceInRawLocalRange) {
             resolvedActivity = pAnim->GetSequenceActivityOffset(sequence);
         }
     }
 
+    // An included/virtual model can expose no sequences in its raw studiohdr_t
+    // while CStudioHdr still resolves a valid engine sequence from an included
+    // model. Keep that state distinct from a genuinely negative lookup result,
+    // and suppress identical per-frame diagnostics for a short interval.
+    const bool engineSequenceOutsideRawLocal =
+        sequence >= 0 && !sequenceInRawLocalRange;
+    const float currentTime = I::GlobalVars ? I::GlobalVars->curtime : -1.0f;
+    const char* normalizedSource = source ? source : "<unknown>";
+    static thread_local std::string lastSource;
+    static thread_local int lastActivity = -1;
+    static thread_local int lastSequence = -1;
+    static thread_local int lastRawNumLocalSequences = -2;
+    static thread_local int lastModelIndex = -1;
+    static thread_local int lastWeaponEntIndex = -1;
+    static thread_local float lastLogTime = -1.0f;
+    const bool sameContext = lastSource == normalizedSource
+        && lastActivity == activity
+        && lastSequence == sequence
+        && lastRawNumLocalSequences == rawNumLocalSequences
+        && lastModelIndex == modelIndex
+        && lastWeaponEntIndex == weaponEntIndex;
+    if (sameContext && currentTime >= 0.0f && lastLogTime >= 0.0f
+        && currentTime >= lastLogTime
+        && currentTime - lastLogTime < 0.25f) {
+        return;
+    }
+    lastSource = normalizedSource;
+    lastActivity = activity;
+    lastSequence = sequence;
+    lastRawNumLocalSequences = rawNumLocalSequences;
+    lastModelIndex = modelIndex;
+    lastWeaponEntIndex = weaponEntIndex;
+    lastLogTime = currentTime;
+
     spdlog::info(
         "[ADS] SequenceLookup: source={} requestAct={} resultSeq={} resultAct={} "
-        "inRange={} numlocalseq={} weaponID={} weaponEnt={} weaponClass={} "
+        "rawLocalRange={} rawNumLocalSeq={} engineSeqOutsideRawLocal={} "
+        "weaponID={} weaponEnt={} weaponClass={} "
         "modelIndex={} model={}",
-        source ? source : "<unknown>", activity, sequence, resolvedActivity,
-        sequenceInRange, numLocalSequences, weaponID, weaponEntIndex, weaponClass,
+        normalizedSource, activity, sequence, resolvedActivity,
+        sequenceInRawLocalRange, rawNumLocalSequences,
+        engineSequenceOutsideRawLocal, weaponID, weaponEntIndex, weaponClass,
         modelIndex, modelName ? modelName : "<unnamed>");
 }
 

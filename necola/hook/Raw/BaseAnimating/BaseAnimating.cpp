@@ -10,6 +10,31 @@
 
 using namespace Hooks;
 
+namespace {
+
+thread_local bool g_insideSelectWeightedSequenceDetour = false;
+
+class ScopedSelectWeightedSequenceDetour final {
+public:
+	explicit ScopedSelectWeightedSequenceDetour(bool& active) : m_active(active) {
+		m_active = true;
+	}
+
+	~ScopedSelectWeightedSequenceDetour() {
+		m_active = false;
+	}
+
+	ScopedSelectWeightedSequenceDetour(
+		const ScopedSelectWeightedSequenceDetour&) = delete;
+	ScopedSelectWeightedSequenceDetour& operator=(
+		const ScopedSelectWeightedSequenceDetour&) = delete;
+
+private:
+	bool& m_active;
+};
+
+} // namespace
+
 static C_TerrorWeapon* ResolveModeCWeaponForLocalViewModel(
 		C_BaseViewModel* viewModel) {
 	if (!viewModel || !I::EngineClient || !I::ClientEntityList
@@ -148,6 +173,17 @@ int __cdecl BaseAnimating::RecvProxySequenceChanged::Detour(CRecvProxyData* pDat
 }
 
 int __fastcall BaseAnimating::SelectWeightedSequence::Detour(C_BaseAnimating* pThis, void* edx, int activity) {
+	// SelectRandomSequence may fall back to the engine entry point when the raw
+	// studio header cannot enumerate the requested activity. That entry point is
+	// this hook target. Nested calls must use the MinHook trampoline directly or
+	// the fallback recursively re-enters this detour until the thread stack is
+	// exhausted.
+	if (g_insideSelectWeightedSequenceDetour) {
+		return Func.Original<FN>()(pThis, edx, activity);
+	}
+	ScopedSelectWeightedSequenceDetour detourGuard(
+		g_insideSelectWeightedSequenceDetour);
+
 	bool polyModelReady = true;
 	bool isLocalViewModel = false;
 	C_BaseViewModel* localViewModel = nullptr;
@@ -348,7 +384,8 @@ int __fastcall BaseAnimating::SelectWeightedSequence::Detour(C_BaseAnimating* pT
 						}
 						if (weaponID != -1 && G::Util.IsSequenceModifyEnabledForWeapon(weaponID)
 								&& !F::SequenceModify::ShouldSkipActivity(weaponID, activity)
-								&& F::SequenceModify::IsMeleeRandomActivity(activity)) {
+								&& F::SequenceModify::IsMeleeRandomActivity(activity)
+								&& pThis->CanEnumerateLocalSequences()) {
 							const float currentTime = I::GlobalVars->curtime;
 							int selectedSeq = -1;
 							if (F::SModify.CanReuseLocalChoice(activity, pWeapon->entindex(), currentTime)) {
@@ -395,7 +432,9 @@ int __fastcall BaseAnimating::SelectWeightedSequence::Detour(C_BaseAnimating* pT
 						// instead of the prediction-seeded engine result.
 						float currentTime = I::GlobalVars->curtime;
 						int selectedSeq = -1;
-						if (F::SequenceModify::IsMeleeRandomActivity(activity)) {
+						const bool meleeRandomActivity =
+							F::SequenceModify::IsMeleeRandomActivity(activity);
+						if (meleeRandomActivity && pThis->CanEnumerateLocalSequences()) {
 							if (F::SModify.CanReuseLocalChoice(activity, pWeapon->entindex(), currentTime)) {
 								F::SModify.TraceMeleeRngDebounce(pThis, pWeapon->entindex(), weaponID,
 									activity, seq, F::SModify.locallyChosenSeq, "SWS_NECOLA_SELECT");
@@ -405,7 +444,9 @@ int __fastcall BaseAnimating::SelectWeightedSequence::Detour(C_BaseAnimating* pT
 							if (selectedSeq != -1) {
 								seq = selectedSeq;
 							}
-						} else if (F::SModify.locallyChosenAct == activity && F::SModify.locallyChosenSeq != -1
+						} else if (!meleeRandomActivity
+								&& F::SModify.locallyChosenAct == activity
+								&& F::SModify.locallyChosenSeq != -1
 								&& (currentTime - F::SModify.lastPickTime) < F::SequenceModify::kDebounceWindow) {
 							return seq;
 						}

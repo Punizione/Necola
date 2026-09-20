@@ -1194,13 +1194,19 @@ namespace F {
 									}
 								} else {
 									// Ensure viewmodel has _ncl model before selecting from its sequence pool.
-									newSeq = pAnim->SelectRandomSequence(act);
+									const bool canEnumerateLocalSequences =
+										pAnim->CanEnumerateLocalSequences();
+									newSeq = canEnumerateLocalSequences
+										? pAnim->SelectRandomSequence(act)
+										: serverSequence;
 									// Cache this pick for subsequent calls with the same server sequence.
 									F::SModify.lastLayerPickServerSeq = serverSequence;
 									F::SModify.lastLayerPickAct = act;
 									F::SModify.lastLayerPickSeq = newSeq;
 									F::SModify.TraceMeleeRngDraw(pAnim, currentEntIndex, currentWeaponID,
-										act, newSeq, "HLS_UNIFORM_SELECT", serverSequence);
+										act, newSeq, canEnumerateLocalSequences
+											? "HLS_UNIFORM_SELECT" : "HLS_ENGINE_SEQUENCE",
+										serverSequence);
 									if (act != ACT_VM_IDLE && G::Vars.sequenceLog) {
 										spdlog::info("[SeqMod] HookedLayerSequence: FRESH-PICK serverSeq={} act={} -> freshSeq={} weaponID={} (calling orig proxy)", serverSequence, act, newSeq, currentWeaponID);
 									}

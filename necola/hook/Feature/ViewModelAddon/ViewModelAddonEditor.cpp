@@ -263,14 +263,20 @@ bool ViewModelAddonEditor::Open(std::string& result) {
 		result = "the current ViewModel has no usable bone table";
 		return false;
 	}
-	int previewSequence = ViewModelAddonFixedPoseResolver::FindFirstSequenceForActivity(
-		context.viewModel, header, ACT_VM_IDLE);
-	if(previewSequence < 0) previewSequence =
-		ViewModelAddonFixedPoseResolver::FindFirstSequenceForActivity(
-		context.viewModel, header, ACT_VM_IDLE_SNIPER);
+	const char* previewSequenceSource = nullptr;
+	const int previewSequence =
+		ViewModelAddonFixedPoseResolver::ResolvePreviewIdleSequence(
+			context.viewModel, header, &previewSequenceSource);
 	if(previewSequence < 0) {
-		result = "the current ViewModel has no ACT_VM_IDLE or ACT_VM_IDLE_SNIPER sequence";
+		result = "the current ViewModel has no engine-resolvable idle preview sequence";
 		return false;
+	}
+	if(G::Vars.viewModelAddonLog) {
+		spdlog::info("[ViewModelAddonEditor] preview idle resolved model='{}' "
+			"sequence={} source={} rawNumLocalSeq={}",
+			context.visibleModel, previewSequence,
+			previewSequenceSource ? previewSequenceSource : "unknown",
+			header->numlocalseq);
 	}
 	if(F::ViewModelAddonCatalogMgr.Entries().empty())
 		F::ViewModelAddonCatalogMgr.Refresh(false);

@@ -134,6 +134,14 @@ public:
 		return true;
 	}
 	
+	inline bool CanEnumerateLocalSequences() {
+		if (!I::ModelInfo) return false;
+		const model_t* pModel = this->GetModel();
+		if (!pModel) return false;
+		const studiohdr_t* pHdr = I::ModelInfo->GetStudiomodel(pModel);
+		return pHdr && pHdr->numlocalseq > 0;
+	}
+
 	inline int SelectWeightedSequenceOffset(int activity) {
 		return reinterpret_cast<int(__thiscall*)(void*, int)>(U::Offsets.m_dwSelectWeightedSequence)(this, activity);
 	}

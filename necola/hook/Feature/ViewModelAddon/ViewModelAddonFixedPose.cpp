@@ -92,6 +92,41 @@ int ViewModelAddonFixedPoseResolver::FindFirstSequenceForActivity(
 	return -1;
 }
 
+int ViewModelAddonFixedPoseResolver::ResolvePreviewIdleSequence(
+		C_BaseAnimating* entity, const studiohdr_t* header, const char** source) {
+	if(source) *source = "unavailable";
+	if(!entity || !header) return -1;
+
+	int sequence = FindFirstSequenceForActivity(entity, header, ACT_VM_IDLE);
+	if(sequence >= 0) {
+		if(source) *source = "raw-local-idle-activity";
+		return sequence;
+	}
+	sequence = FindFirstSequenceForActivity(entity, header, ACT_VM_IDLE_SNIPER);
+	if(sequence >= 0) {
+		if(source) *source = "raw-local-idle-sniper-activity";
+		return sequence;
+	}
+
+	struct EngineLookupCandidate {
+		const char* value;
+		const char* source;
+	};
+	static constexpr EngineLookupCandidate candidates[] = {
+		{"idle", "engine-label-idle"},
+		{"ACT_VM_IDLE", "engine-activity-idle"},
+		{"idle_sniper", "engine-label-idle-sniper"},
+		{"ACT_VM_IDLE_SNIPER", "engine-activity-idle-sniper"},
+	};
+	for(const auto& candidate : candidates) {
+		sequence = entity->LookupSequence(candidate.value);
+		if(sequence < 0) continue;
+		if(source) *source = candidate.source;
+		return sequence;
+	}
+	return -1;
+}
+
 int ViewModelAddonFixedPoseResolver::FindCameraBone(const studiohdr_t* header) {
 	if(!header || header->numbones <= 0) return -1;
 	for(int index = 0; index < header->numbones; ++index) {
